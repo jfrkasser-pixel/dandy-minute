@@ -81,6 +81,10 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
 #graph g.best circle { fill: #fbbf24; stroke: #fff; stroke-width: 2; }
 #graph text { fill: #f8fafc; font-size: 11px; }
 @media print { #mcts { display: none !important; } }
+#preview { width: 100%; max-height: 50vh; background: #000; border-radius: 8px; }
+#clock { flex: 1; align-self: center; }
+#stop { background: #dc2626; }
+@media print { #recorder, #chosen { display: none !important; } }
 </style>
 </head>
 <body>
@@ -89,10 +93,20 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
 <div class="row">
   <input id="url" type="url" placeholder="Paste a public YouTube link">
   <textarea id="paste" rows="3" placeholder="Or paste a transcript here (no AI, no key needed)"></textarea>
-  <label for="file">Or choose an audio, video or subtitle/text file:</label>
-  <input id="file" type="file" accept="audio/*,video/*,.txt,.srt,.vtt">
+  <button id="add">➕ Add</button>
+  <input id="file" type="file" accept="audio/*,video/*,.txt,.srt,.vtt" hidden>
   <button id="go">Extract text</button>
 </div>
+<div class="row" id="addMenu" hidden>
+  <button id="recAudio">🎤 Record audio</button>
+  <button id="recVideo">📹 Record video</button>
+  <button id="pick">📁 Gallery / files</button>
+</div>
+<div id="recorder" hidden>
+  <video id="preview" muted playsinline></video>
+  <div class="row"><span id="clock" class="meta"></span><button id="stop">⏹ Stop</button></div>
+</div>
+<div class="row" id="chosen" hidden><span id="chosenName" class="meta"></span><button id="keep">Save recording to device</button></div>
 <div class="row" id="keyRow" hidden>
   <div id="door" aria-hidden="true"><i></i><i></i></div>
   <input id="key" type="password" autocomplete="off" placeholder="Paste your AI (Gemini) API key">
@@ -275,6 +289,7 @@ async function receiveShared() {
       const list = new DataTransfer();
       list.items.add(new File([await item.blob()], name, {type: item.headers.get("Content-Type")}));
       $("file").files = list.files;
+      showChosen();
       say(`Received ${name}. Tap Extract text.`);
     }
     await cache.delete("shared-text");
@@ -410,10 +425,110 @@ $("copy").onclick = async () => {
   catch (e) { say("Could not copy on this device. Use Save text file instead."); }
 };
 $("word").onclick = () => download(docx(shown), "docx");
-$("paste").oninput = () => { $("file").value = ""; };
+// Recording stays on this device until Extract text sends it to the AI.
+let recorder = null, clockTimer = 0, recording = null;
+
+function showChosen() {
+  const file = $("file").files[0];
+  $("chosen").hidden = !file;
+  $("chosenName").textContent = file ? `Selected: ${file.name}` : "";
+  $("keep").hidden = file !== recording;
+}
+
+function setFile(file) {
+  const list = new DataTransfer();
+  list.items.add(file);
+  $("file").files = list.files;
+  $("url").value = $("paste").value = "";
+  showChosen();
+}
+
+// Speech recordings are converted to 16 kHz mono WAV, a format the AI accepts.
+async function toWav(blob) {
+  const context = new AudioContext();
+  const decoded = await context.decodeAudioData(await blob.arrayBuffer());
+  context.close();
+  const offline = new OfflineAudioContext(1, Math.ceil(decoded.duration * 16000), 16000);
+  const source = offline.createBufferSource();
+  source.buffer = decoded;
+  source.connect(offline.destination);
+  source.start();
+  const samples = (await offline.startRendering()).getChannelData(0);
+  const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  const word = (at, text) => [...text].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  word(0, "RIFF"); view.setUint32(4, 36 + samples.length * 2, true); word(8, "WAVEfmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, 16000, true); view.setUint32(28, 32000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  word(36, "data"); view.setUint32(40, samples.length * 2, true);
+  samples.forEach((v, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 0x7fff, true));
+  return new Blob([view], {type: "audio/wav"});
+}
+
+async function record(video) {
+  if (recorder) return;
+  $("addMenu").hidden = true;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio: true, video: video ? {facingMode: "environment", width: 640} : false});
+  } catch (e) {
+    return say(`Could not use the ${video ? "camera or microphone" : "microphone"}. Allow access in your browser's site settings.`);
+  }
+  const chunks = [], limit = video ? 180 : 420;
+  try {
+    recorder = new MediaRecorder(stream, {audioBitsPerSecond: 64000, videoBitsPerSecond: 500000});
+    recorder.ondataavailable = e => chunks.push(e.data);
+    recorder.onstop = async () => {
+      clearInterval(clockTimer);
+      stream.getTracks().forEach(t => t.stop());
+      const type = recorder.mimeType.split(";")[0] || (video ? "video/webm" : "audio/webm");
+      recorder = null;
+      $("recorder").hidden = true;
+      $("preview").srcObject = null;
+      try {
+        const blob = new Blob(chunks, {type});
+        const ready = video ? blob : await toWav(blob);
+        const extension = !video ? "wav" : type.includes("mp4") ? "mp4" : "webm";
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+        recording = new File([ready], `recording_${stamp}.${extension}`, {type: ready.type});
+        setFile(recording);
+        say("Recording ready. Tap Extract text.");
+      } catch (e) { say("Could not prepare the recording: " + e.message); }
+    };
+    recorder.start(1000);
+  } catch (e) {
+    stream.getTracks().forEach(t => t.stop());
+    recorder = null;
+    return say("Recording isn't supported in this browser.");
+  }
+  $("recorder").hidden = false;
+  $("preview").hidden = !video;
+  if (video) { $("preview").srcObject = stream; $("preview").play(); }
+  const started = Date.now();
+  const tick = () => {
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    $("clock").textContent = `● Recording ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} (stops at ${limit / 60}:00)`;
+    if (seconds >= limit && recorder?.state === "recording") recorder.stop();
+  };
+  tick();
+  clockTimer = setInterval(tick, 500);
+}
+
+$("add").onclick = () => { $("addMenu").hidden = !$("addMenu").hidden; };
+$("recAudio").onclick = () => record(false);
+$("recVideo").onclick = () => record(true);
+$("pick").onclick = () => { $("addMenu").hidden = true; $("file").click(); };
+$("stop").onclick = () => { if (recorder?.state === "recording") recorder.stop(); };
+$("keep").onclick = () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(recording);
+  link.download = recording.name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+$("paste").oninput = () => { $("file").value = ""; showChosen(); };
 // The newest choice wins: typing a link clears the file, choosing a file clears the link.
-$("url").oninput = () => { $("file").value = ""; };
-$("file").onchange = () => { $("url").value = ""; $("paste").value = ""; };
+$("url").oninput = () => { $("file").value = ""; showChosen(); };
+$("file").onchange = () => { $("url").value = ""; $("paste").value = ""; showChosen(); };
 $("changeKey").onclick = () => { $("keyRow").hidden = !$("keyRow").hidden; };
 
 function showOriginal() {
