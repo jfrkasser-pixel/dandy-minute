@@ -171,7 +171,7 @@ body.busy #fresco .human, body.busy #fresco .joints, body.busy #fresco .touch { 
 <div id="status" class="meta">The transcript is written by AI, so check important passages against the source.</div>
 <div id="printHead"></div>
 <div id="out" aria-label="Transcript" data-empty="Your verbatim transcript with timestamps appears here."></div>
-<iframe id="player" hidden allow="autoplay; encrypted-media" allowfullscreen></iframe>
+<iframe id="player" referrerpolicy="strict-origin-when-cross-origin" hidden allow="autoplay; encrypted-media" allowfullscreen></iframe>
 <div class="row" id="keyRow" hidden>
   <div id="door" aria-hidden="true"><i></i><i></i></div>
   <input id="key" type="password" autocomplete="off" placeholder="Paste your AI (Gemini) API key">
@@ -470,7 +470,12 @@ $("go").onclick = async () => {
   if (file && isTextFile(file)) return useRaw(await file.text(), file.name);
   if (noAI()) {
     if (file) return say("Audio and video need AI. Choose AI extraction, or add a .srt, .vtt or .txt file.");
-    const pasted = $("raw").value.trim();
+    let pasted = $("raw").value.trim();
+    // A link typed into the transcript box is treated as a link, not as the words.
+    if (/^https?:\/\/\S+$/.test(pasted) && youtubeId(pasted)) {
+      $("url").value = pasted;
+      $("raw").value = pasted = "";
+    }
     if (pasted) return useRaw(pasted, $("url").value.trim() || "pasted text");
     const id = youtubeId($("url").value.trim());
     if (!id) return say("Paste a YouTube link or a transcript first.");
