@@ -70,11 +70,12 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
 .chip { display: block; width: 100%; text-align: left; margin-bottom: 6px; background: #1e293b; border: 1px solid #fbbf24; font-weight: 400; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 @media print { #path, #guide, #ideas { display: none !important; } .ts { background: none; padding: 0; } #out.tree > div { border: 0; animation: none; } }
+#path button { width: 100%; min-height: 36px; padding: 0; background: none; color: inherit; font-size: 12px; font-weight: 600; }
 </style>
 </head>
 <body>
 <h1>Dandy Minute</h1>
-<ol id="path" aria-label="Stages"><li class="on">1 · Extract</li><li>2 · Golden door</li><li>3 · Tree</li><li>4 · Guide</li></ol>
+<ol id="path" aria-label="Stages"><li class="on"><button>1 · Extract</button></li><li><button>2 · Golden door</button></li><li><button>3 · Tree</button></li><li><button>4 · Guide</button></li></ol>
 <div class="row">
   <input id="url" type="url" placeholder="Paste a public YouTube link">
   <label for="file">Or choose an audio or video file:</label>
@@ -453,6 +454,36 @@ $("avatar").onclick = () => {
     return complete;
   });
 };
+// Tabs go back to earlier results without asking the AI again.
+function openTab(n) {
+  const to = el => el.scrollIntoView({behavior: "smooth", block: "start"});
+  if (n === 1) {
+    if (original) showOriginal();
+    return to(document.body);
+  }
+  if (n === 2) {
+    if (!$("key").value.trim() || !original) {
+      $("keyRow").hidden = false;
+      openDoor();
+      return to($("keyRow"));
+    }
+    if (arranged) {
+      $("printHead").textContent = `AI-arranged transcript: ${source}`;
+      show(arranged);
+    } else showOriginal();
+    return to($("actions"));
+  }
+  if (!original) return say("Extract text first.");
+  if (n === 4) return to($("ask"));
+  if (!summaryText) {
+    say("Tap Summary tree to build it.");
+    return to($("actions"));
+  }
+  $("printHead").textContent = `AI summary tree: ${source}`;
+  show(summaryText);
+  to($("out"));
+}
+document.querySelectorAll("#path button").forEach((b, i) => { b.onclick = () => { openTab(i + 1); stage(i + 1); }; });
 $("send").onclick = ask;
 $("question").onkeydown = e => { if (e.key === "Enter") ask(); };
 
