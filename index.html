@@ -95,7 +95,9 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
   <textarea id="paste" rows="3" placeholder="Or paste a transcript here (no AI, no key needed)"></textarea>
   <button id="add">➕ Add</button>
   <input id="file" type="file" accept="audio/*,video/*,.txt,.srt,.vtt" hidden>
-  <button id="go">Extract text</button>
+  <button id="raw">Extract without AI</button>
+  <button id="go">Extract with AI</button>
+  <a id="watch" target="_blank" rel="noopener" hidden>Open the video on YouTube ↗</a>
 </div>
 <div class="row" id="addMenu" hidden>
   <button id="recAudio">🎤 Record audio</button>
@@ -290,7 +292,7 @@ async function receiveShared() {
       list.items.add(new File([await item.blob()], name, {type: item.headers.get("Content-Type")}));
       $("file").files = list.files;
       showChosen();
-      say(`Received ${name}. Tap Extract text.`);
+      say(`Received ${name}. Tap Extract with AI.`);
     }
     await cache.delete("shared-text");
     await cache.delete("shared-file");
@@ -298,7 +300,7 @@ async function receiveShared() {
   const link = (text.match(/https?:\/\/\S+/) || [])[0];
   if (link && !$("file").files.length) {
     $("url").value = link;
-    say("Link received. Tap Extract text.");
+    say("Link received. Tap Extract with AI.");
   }
   if (location.search) history.replaceState(null, "", location.pathname);
 }
@@ -319,7 +321,7 @@ function needKey() {
   openDoor();
   stage(2);
   $("key").focus();
-  say("Now paste your AI key, then tap Extract text again.");
+  say("Now paste your AI key, then tap Extract with AI again.");
   return true;
 }
 
@@ -364,6 +366,21 @@ $("go").onclick = async () => {
   extractLink();
 };
 
+// Never calls the AI. A web page cannot read YouTube captions itself, so for a link the user copies them.
+$("raw").onclick = async () => {
+  const file = $("file").files[0];
+  const url = $("url").value.trim();
+  $("watch").hidden = true;
+  if ($("paste").value.trim()) return useRaw($("paste").value, url || "pasted text");
+  if (file && isTextFile(file)) return useRaw(await file.text(), file.name);
+  if (file) return say("Audio and video need speech recognition. Use Extract with AI, or a subtitle file.");
+  const id = youtubeId(url);
+  if (!id) return say("Paste a transcript, or choose a .txt, .srt or .vtt file.");
+  $("watch").href = `https://www.youtube.com/watch?v=${id}`;
+  $("watch").hidden = false;
+  say("Open the video, tap Show transcript, copy the text, paste it in the box, then tap Extract without AI.");
+  $("paste").focus();
+};
 $("txt").onclick = () => download(new Blob([shown], {type: "text/plain;charset=utf-8"}), "txt");
 // A .docx file is a zip of XML parts. This writes one without any library.
 function crc32(bytes) {
@@ -425,7 +442,7 @@ $("copy").onclick = async () => {
   catch (e) { say("Could not copy on this device. Use Save text file instead."); }
 };
 $("word").onclick = () => download(docx(shown), "docx");
-// Recording stays on this device until Extract text sends it to the AI.
+// Recording stays on this device until Extract with AI sends it to the AI.
 let recorder = null, clockTimer = 0, recording = null;
 
 function showChosen() {
@@ -491,7 +508,7 @@ async function record(video) {
         const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
         recording = new File([ready], `recording_${stamp}.${extension}`, {type: ready.type});
         setFile(recording);
-        say("Recording ready. Tap Extract text.");
+        say("Recording ready. Tap Extract with AI.");
       } catch (e) { say("Could not prepare the recording: " + e.message); }
     };
     recorder.start(1000);
@@ -702,7 +719,7 @@ function openTab(n) {
     } else showOriginal();
     return to($("actions"));
   }
-  if (!original) return say("Extract text first.");
+  if (!original) return say("Extract with AI first.");
   if (n === 4) return to($("ask"));
   if (!summaryText) {
     say("Tap Summary tree to build it.");
