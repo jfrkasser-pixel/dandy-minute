@@ -27,6 +27,7 @@ select { flex: 1 1 30%; }
 #out { background: #1e293b; border-radius: 8px; padding: 12px; margin-top: 8px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .line { cursor: pointer; }
 [hidden] { display: none !important; }
+textarea { flex: 1 1 100%; font: inherit; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; padding: 8px 12px; }
 button.plain { background: none; color: #94a3b8; min-height: 32px; padding: 0; text-decoration: underline; font-weight: 400; font-size: 14px; }
 #printHead { display: none; }
 h2 { font-size: 1.1rem; color: #38bdf8; }
@@ -36,7 +37,7 @@ h2 { font-size: 1.1rem; color: #38bdf8; }
 .msg iframe { width: 100%; height: 60px; border: 0; }
 @media print {
   body { background: #fff; color: #000; }
-  h1, .row, .meta, label, #player, button { display: none !important; }
+  h1, .row, .meta, label, #player, button, textarea { display: none !important; }
   #printHead { display: block; }
   #out, .msg, .msg.q, .msg a { background: #fff; color: #000; padding: 0; }
   .msg iframe, h2 { display: none; }
@@ -78,8 +79,9 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
 <ol id="path" aria-label="Stages"><li class="on"><button>1 · Extract</button></li><li><button>2 · Golden door</button></li><li><button>3 · Tree</button></li><li><button>4 · Guide</button></li></ol>
 <div class="row">
   <input id="url" type="url" placeholder="Paste a public YouTube link">
-  <label for="file">Or choose an audio or video file:</label>
-  <input id="file" type="file" accept="audio/*,video/*">
+  <textarea id="paste" rows="3" placeholder="Or paste a transcript here (no AI, no key needed)"></textarea>
+  <label for="file">Or choose an audio, video or subtitle/text file:</label>
+  <input id="file" type="file" accept="audio/*,video/*,.txt,.srt,.vtt">
   <button id="go">Extract text</button>
 </div>
 <div class="row" id="keyRow" hidden>
@@ -89,6 +91,9 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
   <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get a free key</a>
 </div>
 <div id="actions" hidden>
+  <div class="row">
+    <button id="copy">Copy text</button>
+  </div>
   <div class="row">
     <button id="verbatim">Verbatim</button>
     <button id="arrange">Arrange text</button>
@@ -101,6 +106,8 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
     <button id="translate">Translate</button>
   </div>
   <div class="row">
+    <button id="txt">Save text file</button>
+    <button id="word">Save as Word</button>
     <button id="pdf">Save as PDF</button>
     <button id="share">Share</button>
   </div>
@@ -129,6 +136,7 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
 const MODEL = "gemini-3.8-flash";
 const $ = id => document.getElementById(id);
 let original = "", shown = "", source = "", arranged = "", summaryText = "";
+let originalHead = "";
 let media = null, verbatimText = "", turns = [];
 
 const say = text => { $("status").textContent = text; };
@@ -206,8 +214,7 @@ async function run(work) {
 const PROMPT = "Transcribe all speech verbatim in the language spoken. Do not summarize, translate or skip anything. " +
   "Start a new line every one or two sentences, each beginning with its start time as [MM:SS] or [H:MM:SS]. Reply with the transcript only.";
 
-async function transcribe(part, name, id) {
-  const {text, complete} = await gemini([part, {text: PROMPT}]);
+function load(text, name, id, part, head) {
   source = name;
   media = part;
   verbatimText = "";
@@ -216,13 +223,19 @@ async function transcribe(part, name, id) {
   $("ideas").replaceChildren();
   stage(1);
   $("ask").hidden = false;
-  original = complete ? text : text + "\n\n[INCOMPLETE TRANSCRIPT]";
+  original = text;
   $("player").hidden = !id;
   $("player").src = id ? `https://www.youtube.com/embed/${id}?enablejsapi=1&playsinline=1` : "about:blank";
-  $("printHead").textContent = `AI transcript: ${name}`;
+  $("printHead").textContent = head;
+  originalHead = head;
   arranged = summaryText = "";
   show(original);
   $("actions").hidden = false;
+}
+
+async function transcribe(part, name, id) {
+  const {text, complete} = await gemini([part, {text: PROMPT}]);
+  load(complete ? text : text + "\n\n[INCOMPLETE TRANSCRIPT]", name, id, part, `AI transcript: ${name}`);
   return complete;
 }
 
@@ -302,14 +315,92 @@ function extractFile(file) {
   });
 }
 
-$("go").onclick = () => $("file").files[0] ? extractFile($("file").files[0]) : extractLink();
+// Raw text is loaded exactly as given: nothing is sent to the AI and no key is needed.
+function useRaw(text, name) {
+  const id = youtubeId($("url").value.trim());
+  load(text, name, id, null, `Raw transcript (no AI): ${name}`);
+  say("Raw text loaded without AI. Tap Save text file to keep it.");
+}
+
+const isTextFile = file => /\.(txt|srt|vtt)$/i.test(file.name);
+
+$("go").onclick = async () => {
+  const file = $("file").files[0];
+  if ($("paste").value.trim()) return useRaw($("paste").value, $("url").value.trim() || "pasted text");
+  if (file && isTextFile(file)) return useRaw(await file.text(), file.name);
+  if (file) return extractFile(file);
+  extractLink();
+};
+
+$("txt").onclick = () => download(new Blob([shown], {type: "text/plain;charset=utf-8"}), "txt");
+// A .docx file is a zip of XML parts. This writes one without any library.
+function crc32(bytes) {
+  let c = ~0;
+  for (const b of bytes) {
+    c ^= b;
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return ~c >>> 0;
+}
+
+function zip(files) {
+  const parts = [], directory = [];
+  let offset = 0;
+  const record = fields => {
+    const view = new DataView(new ArrayBuffer(fields.reduce((n, f) => n + f[0], 0)));
+    let at = 0;
+    for (const [size, value] of fields) {
+      view[size === 2 ? "setUint16" : "setUint32"](at, value, true);
+      at += size;
+    }
+    return new Uint8Array(view.buffer);
+  };
+  for (const [path, content] of files) {
+    const name = new TextEncoder().encode(path), data = new TextEncoder().encode(content);
+    const common = [[2, 20], [2, 0x0800], [2, 0], [2, 0], [2, 0x21], [4, crc32(data)], [4, data.length], [4, data.length], [2, name.length], [2, 0]];
+    const local = record([[4, 0x04034b50], ...common]);
+    directory.push(record([[4, 0x02014b50], [2, 20], ...common, [2, 0], [2, 0], [2, 0], [4, 0], [4, offset]]), name);
+    parts.push(local, name, data);
+    offset += local.length + name.length + data.length;
+  }
+  const size = directory.reduce((n, p) => n + p.length, 0);
+  const end = record([[4, 0x06054b50], [2, 0], [2, 0], [2, files.length], [2, files.length], [4, size], [4, offset], [2, 0]]);
+  return new Blob([...parts, ...directory, end], {type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"});
+}
+
+function docx(text) {
+  const escape = t => t.replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, "")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const body = text.split(/\r?\n/).map(line => `<w:p><w:r><w:t xml:space="preserve">${escape(line)}</w:t></w:r></w:p>`).join("");
+  const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  return zip([
+    ["[Content_Types].xml", `${xml}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`],
+    ["_rels/.rels", `${xml}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`],
+    ["word/document.xml", `${xml}<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`]
+  ]);
+}
+
+function download(blob, extension) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `dandy_minute_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${extension}`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText(shown); say("Copied. You can paste it anywhere."); }
+  catch (e) { say("Could not copy on this device. Use Save text file instead."); }
+};
+$("word").onclick = () => download(docx(shown), "docx");
+$("paste").oninput = () => { $("file").value = ""; };
 // The newest choice wins: typing a link clears the file, choosing a file clears the link.
 $("url").oninput = () => { $("file").value = ""; };
-$("file").onchange = () => { $("url").value = ""; };
+$("file").onchange = () => { $("url").value = ""; $("paste").value = ""; };
 $("changeKey").onclick = () => { $("keyRow").hidden = !$("keyRow").hidden; };
 
 function showOriginal() {
-  $("printHead").textContent = `AI transcript: ${source}`;
+  $("printHead").textContent = originalHead;
   show(original);
 }
 
@@ -347,11 +438,13 @@ const VERBATIM = "Transcribe this recording strictly word for word in the langua
   "each beginning with its start time as [MM:SS] or [H:MM:SS]. Reply with the transcript only.";
 
 $("verbatim").onclick = () => {
+  if (!media) return say("This is already your raw text. Verbatim needs a link, audio or video.");
   if (needKey()) return;
   const showVerbatim = () => {
     original = verbatimText;
     arranged = summaryText = "";
-    $("printHead").textContent = `AI verbatim transcript: ${source}`;
+    originalHead = `AI verbatim transcript: ${source}`;
+    $("printHead").textContent = originalHead;
     show(original);
   };
   if (verbatimText) return showVerbatim();
