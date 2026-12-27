@@ -174,9 +174,15 @@ body.busy #fresco .human, body.busy #fresco .joints, body.busy #fresco .touch { 
 <iframe id="player" referrerpolicy="strict-origin-when-cross-origin" hidden allow="autoplay; encrypted-media" allowfullscreen></iframe>
 <div class="row" id="keyRow" hidden>
   <div id="door" aria-hidden="true"><i></i><i></i></div>
-  <input id="key" type="password" autocomplete="off" placeholder="Paste your AI (Gemini) API key">
+  <select id="provider" aria-label="AI service">
+    <option value="gemini">Gemini</option><option value="openai">ChatGPT (OpenAI)</option><option value="mistral">Mistral</option>
+    <option value="deepseek">DeepSeek</option><option value="claude">Claude</option><option value="other">Other (OpenAI-compatible)</option>
+  </select>
+  <input id="model" type="text" aria-label="Model name" placeholder="Model name">
+  <input id="base" type="url" placeholder="API address, for example https://example.com/v1" hidden>
+  <input id="key" type="password" autocomplete="off" placeholder="Paste your AI API key">
   <label><input id="remember" type="checkbox" checked style="min-height:0"> Remember on this device</label>
-  <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get a free key</a>
+  <a id="keyLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get a key</a>
 </div>
 <div id="actions" hidden>
   <div class="row">
@@ -224,7 +230,14 @@ body.busy #fresco .human, body.busy #fresco .joints, body.busy #fresco .touch { 
   </div>
 </div>
 <script>
-const MODEL = "gemini-3.8-flash";
+const PROVIDERS = {
+  gemini: {name: "Gemini", model: "gemini-3.8-flash", keys: "https://aistudio.google.com/apikey"},
+  openai: {name: "OpenAI", model: "gpt-6-luna", audio: "gpt-transcribe", url: "https://api.openai.com/v1", keys: "https://platform.openai.com/api-keys"},
+  mistral: {name: "Mistral", model: "mistral-small-latest", audio: "voxtral-mini-transcribe-3", url: "https://api.mistral.ai/v1", keys: "https://console.mistral.ai/api-keys"},
+  deepseek: {name: "DeepSeek", model: "deepseek-flash", url: "https://api.deepseek.com", keys: "https://platform.deepseek.com/api_keys"},
+  claude: {name: "Claude", model: "claude-haiku-5-5", url: "https://api.anthropic.com/v1", keys: "https://console.anthropic.com/settings/keys"},
+  other: {name: "Your AI service", model: "", url: ""}
+};
 const $ = id => document.getElementById(id);
 let original = "", shown = "", source = "", arranged = "", summaryText = "";
 let originalHead = "";
@@ -244,7 +257,8 @@ async function gemini(parts) {
 async function generate(request) {
   const key = $("key").value.trim();
   if (!key) throw new Error("Paste your AI key first.");
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+  if ($("provider").value !== "gemini") return chat(request, key);
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${$("model").value.trim()}:generateContent`, {
     method: "POST",
     headers: {"Content-Type": "application/json", "x-goog-api-key": key},
     body: JSON.stringify(request)
@@ -255,6 +269,78 @@ async function generate(request) {
   const text = (c?.content?.parts || []).filter(p => !p.thought).map(p => p.text || "").join("").trim();
   if (!text) throw new Error("Gemini returned no text. Please try again.");
   return {text, complete: c.finishReason === "STOP", grounding: c.groundingMetadata};
+}
+
+const provider = () => PROVIDERS[$("provider").value];
+
+async function post(path, key, body) {
+  const id = $("provider").value;
+  const base = (id === "other" ? $("base").value.trim() : provider().url).replace(/\/+$/, "");
+  if (!base.startsWith("https://")) throw new Error("Enter the API address, starting with https://");
+  const headers = {Authorization: `Bearer ${key}`};
+  if (typeof body === "string") headers["Content-Type"] = "application/json";
+  if (id === "claude") headers["anthropic-dangerous-direct-browser-access"] = "true";
+  let res;
+  try { res = await fetch(base + path, {method: "POST", headers, body}); }
+  catch (e) { throw new Error(`Could not reach ${provider().name}. Check your connection; the service may also block calls from web pages.`); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error?.message || data.message || `${provider().name} error ${res.status}`);
+  return data;
+}
+
+// Everyone except Gemini uses the OpenAI chat format.
+async function chat(request, key) {
+  const join = parts => parts.map(p => p.text || "").join("\n");
+  const messages = request.contents.map(c => ({role: c.role === "model" ? "assistant" : "user", content: join(c.parts)}));
+  if (request.systemInstruction) messages.unshift({role: "system", content: join(request.systemInstruction.parts)});
+  const body = {model: $("model").value.trim(), messages};
+  if ($("provider").value === "claude") body.max_tokens = 16000;
+  const choice = (await post("/chat/completions", key, JSON.stringify(body))).choices?.[0];
+  let text = choice?.message?.content || "";
+  if (Array.isArray(text)) text = text.map(p => p.type === "text" ? p.text : "").join("");
+  if (!text.trim()) throw new Error(`${provider().name} returned no text. Please try again.`);
+  return {text: text.trim(), complete: choice.finish_reason === "stop"};
+}
+
+async function speechToText(file) {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  form.append("model", provider().audio);
+  if ($("provider").value === "mistral") form.append("timestamp_granularities", "segment");
+  const data = await post("/audio/transcriptions", $("key").value.trim(), form);
+  const stamp = s => `[${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}]`;
+  const text = data.segments?.length ? data.segments.map(s => `${stamp(s.start)} ${s.text.trim()}`).join("\n") : data.text;
+  if (!text) throw new Error("No words came back.");
+  load(text, file.name, "", null, `AI transcript (${provider().name}): ${file.name}`);
+  return true;
+}
+
+async function getCaptions(id) {
+  say("Fetching captions...");
+  try {
+    const res = await fetch(`captions?v=${id}`);
+    if (res.status === 502) return say("No captions: " + await res.text());
+    if (!res.ok) return say("Captions from a link only work at http://localhost:8000 with dandy_server.py running.");
+    useRaw(await res.text(), `https://www.youtube.com/watch?v=${id}`);
+  } catch (e) { say("Could not reach the Python helper. Is dandy_server.py still running?"); }
+}
+
+function chooseProvider() {
+  const id = $("provider").value;
+  let key = "", model = "";
+  try {
+    key = localStorage.getItem(id === "gemini" ? "geminiKey" : "key:" + id) || "";
+    model = localStorage.getItem("model:" + id) || "";
+    localStorage.setItem("provider", id);
+  } catch (e) {}
+  $("key").value = key;
+  $("model").value = model || PROVIDERS[id].model;
+  $("base").hidden = id !== "other";
+  $("keyLink").hidden = !PROVIDERS[id].keys;
+  $("keyLink").href = PROVIDERS[id].keys || "#";
+  $("web").parentElement.hidden = id !== "gemini";
+  if (id !== "gemini") $("web").checked = false;
+  $("door").classList.toggle("open", !!key);
 }
 
 function show(text) {
@@ -290,7 +376,7 @@ async function run(work) {
   const buttons = document.querySelectorAll("button, select");
   buttons.forEach(b => b.disabled = true);
   document.body.classList.add("busy");
-  say("Gemini is working. Long recordings can take a few minutes...");
+  say(provider().name + " is working. Long recordings can take a few minutes...");
   try {
     const complete = await work();
     say(complete ? "Done. Check important passages against the source." : "Warning: the answer was cut off, so this is INCOMPLETE. Try a shorter recording.");
@@ -391,6 +477,8 @@ function needKey() {
 function extractLink() {
   const id = youtubeId($("url").value.trim());
   if (!id) return say("Paste a public YouTube link, or choose a file.");
+  // Only Gemini can read a YouTube link itself; others start from the captions.
+  if ($("provider").value !== "gemini") return getCaptions(id);
   if (needKey()) return;
   $("keyRow").hidden = true;
   const link = `https://www.youtube.com/watch?v=${id}`;
@@ -399,8 +487,10 @@ function extractLink() {
 
 function extractFile(file) {
   if (file.size > 14 * 1024 * 1024) return say("That file is over 14 MB. Use a shorter or smaller recording.");
+  if ($("provider").value !== "gemini" && !provider().audio) return say(`${provider().name} can't transcribe audio here. Choose Gemini, OpenAI or Mistral.`);
   if (needKey()) return;
   $("keyRow").hidden = true;
+  if ($("provider").value !== "gemini") return run(() => speechToText(file));
   run(async () => {
     const data = await new Promise((done, fail) => {
       const reader = new FileReader();
@@ -479,14 +569,7 @@ $("go").onclick = async () => {
     if (pasted) return useRaw(pasted, $("url").value.trim() || "pasted text");
     const id = youtubeId($("url").value.trim());
     if (!id) return say("Paste a YouTube link or a transcript first.");
-    say("Fetching captions...");
-    try {
-      const res = await fetch(`captions?v=${id}`);
-      if (res.status === 502) return say("No captions: " + await res.text());
-      if (!res.ok) return say("A link without AI only works at http://localhost:8000 with dandy_server.py running.");
-      useRaw(await res.text(), `https://www.youtube.com/watch?v=${id}`);
-    } catch (e) { say("Could not reach the Python helper. Is dandy_server.py still running?"); }
-    return;
+    return getCaptions(id);
   }
   if (file) return extractFile(file);
   extractLink();
@@ -785,7 +868,7 @@ $("avatar").onclick = () => {
       contents: [{role: "user", parts: [{text: `Give 3 questions worth researching and 3 short replies someone could send about this recording. Answer as JSON: {"research": [strings], "replies": [strings]}.\n\n${original}`}]}],
       generationConfig: {responseMimeType: "application/json"}
     });
-    showIdeas(JSON.parse(text));
+    showIdeas(JSON.parse(text.replace(/^```(?:json)?|```$/g, "").trim()));
     return complete;
   });
 };
@@ -928,14 +1011,21 @@ $("question").onkeydown = e => { if (e.key === "Enter") ask(); };
 
 function storeKey() {
   try {
-    if ($("remember").checked && $("key").value) localStorage.setItem("geminiKey", $("key").value.trim());
-    else localStorage.removeItem("geminiKey");
+    const id = $("provider").value, slot = id === "gemini" ? "geminiKey" : "key:" + id;
+    if ($("remember").checked && $("key").value) localStorage.setItem(slot, $("key").value.trim());
+    else localStorage.removeItem(slot);
   } catch (e) {}
 }
 try {
-  $("key").value = localStorage.getItem("geminiKey") || "";
-  $("remember").checked = !!$("key").value;
+  $("provider").value = localStorage.getItem("provider") || "gemini";
+  $("base").value = localStorage.getItem("base") || "";
 } catch (e) {}
+chooseProvider();
+$("remember").checked = !!$("key").value;
+$("provider").onchange = chooseProvider;
+$("model").onchange = () => { try { localStorage.setItem("model:" + $("provider").value, $("model").value.trim()); } catch (e) {} };
+// A new address must not receive a key saved for the old one.
+$("base").onchange = () => { $("key").value = ""; storeKey(); try { localStorage.setItem("base", $("base").value.trim()); } catch (e) {} };
 $("key").oninput = () => { storeKey(); openDoor(); };
 $("remember").onchange = storeKey;
 if (!$("key").value) $("remember").checked = true;
