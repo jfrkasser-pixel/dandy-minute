@@ -85,6 +85,9 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
 #clock { flex: 1; align-self: center; }
 #stop { background: #dc2626; }
 @media print { #recorder, #chosen { display: none !important; } }
+#out { max-height: 45vh; overflow-y: auto; min-height: 120px; margin: 0 0 8px; }
+#out:empty::before { content: attr(data-empty); color: #64748b; }
+@media print { #out { max-height: none; overflow: visible; min-height: 0; } }
 </style>
 </head>
 <body>
@@ -92,12 +95,9 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
 <ol id="path" aria-label="Stages"><li class="on"><button>1 · Extract</button></li><li><button>2 · Golden door</button></li><li><button>3 · Tree</button></li><li><button>4 · Guide</button></li></ol>
 <div class="row">
   <input id="url" type="url" placeholder="Paste a public YouTube link">
-  <textarea id="paste" rows="3" placeholder="Or paste a transcript here (no AI, no key needed)"></textarea>
   <button id="add">➕ Add</button>
   <input id="file" type="file" accept="audio/*,video/*,.txt,.srt,.vtt" hidden>
-  <button id="raw">Extract without AI</button>
-  <button id="go">Extract with AI</button>
-  <a id="watch" target="_blank" rel="noopener" hidden>Open the video on YouTube ↗</a>
+  <button id="go">Get transcript</button>
 </div>
 <div class="row" id="addMenu" hidden>
   <button id="recAudio">🎤 Record audio</button>
@@ -109,6 +109,10 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
   <div class="row"><span id="clock" class="meta"></span><button id="stop">⏹ Stop</button></div>
 </div>
 <div class="row" id="chosen" hidden><span id="chosenName" class="meta"></span><button id="keep">Save recording to device</button></div>
+<div id="status" class="meta">The transcript is written by AI, so check important passages against the source.</div>
+<div id="printHead"></div>
+<div id="out" aria-label="Transcript" data-empty="Your verbatim transcript with timestamps appears here."></div>
+<iframe id="player" hidden allow="autoplay; encrypted-media" allowfullscreen></iframe>
 <div class="row" id="keyRow" hidden>
   <div id="door" aria-hidden="true"><i></i><i></i></div>
   <input id="key" type="password" autocomplete="off" placeholder="Paste your AI (Gemini) API key">
@@ -120,7 +124,6 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
     <button id="copy">Copy text</button>
   </div>
   <div class="row">
-    <button id="verbatim">Verbatim</button>
     <button id="arrange">Arrange text</button>
     <button id="summary">Summary tree</button>
   </div>
@@ -139,9 +142,6 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
   <button id="original" class="plain">Show original</button>
 </div>
 <button id="changeKey" class="plain">AI key</button>
-<div id="status" class="meta">The transcript is written by AI, so check important passages against the source.</div>
-<iframe id="player" hidden allow="autoplay; encrypted-media" allowfullscreen></iframe>
-<div id="printHead"></div>
 <div id="mcts" hidden>
   <h2>Tree of wisdom</h2>
   <p class="meta">A playful Monte Carlo tree search: branches light up as they are explored. Scores are random, not a judgement of the ideas. Tap a branch to ask about it.</p>
@@ -149,7 +149,6 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
   <svg id="graph" role="img" aria-label="Animated search tree"></svg>
   <div id="best" class="meta"></div>
 </div>
-<div id="out"></div>
 <div id="ask" hidden>
   <h2>Ask about this topic</h2>
   <div id="guide">
@@ -169,7 +168,7 @@ const MODEL = "gemini-3.8-flash";
 const $ = id => document.getElementById(id);
 let original = "", shown = "", source = "", arranged = "", summaryText = "";
 let originalHead = "";
-let media = null, verbatimText = "", turns = [];
+let media = null, turns = [];
 
 const say = text => { $("status").textContent = text; };
 
@@ -243,13 +242,15 @@ async function run(work) {
   }
 }
 
-const PROMPT = "Transcribe all speech verbatim in the language spoken. Do not summarize, translate or skip anything. " +
-  "Start a new line every one or two sentences, each beginning with its start time as [MM:SS] or [H:MM:SS]. Reply with the transcript only.";
+
+const VERBATIM = "Transcribe this recording strictly word for word in the language spoken. Keep every filler (um, uh), repetition, " +
+  "stutter, false start and grammatical mistake exactly as said. Do not correct, shorten, translate or skip anything. " +
+  "Write [inaudible] where you cannot make out the words; never guess. Start a new line every one or two sentences, " +
+  "each beginning with its start time as [MM:SS] or [H:MM:SS]. Reply with the transcript only.";
 
 function load(text, name, id, part, head) {
   source = name;
   media = part;
-  verbatimText = "";
   turns = [];
   $("chat").replaceChildren();
   $("ideas").replaceChildren();
@@ -267,8 +268,8 @@ function load(text, name, id, part, head) {
 }
 
 async function transcribe(part, name, id) {
-  const {text, complete} = await gemini([part, {text: PROMPT}]);
-  load(complete ? text : text + "\n\n[INCOMPLETE TRANSCRIPT]", name, id, part, `AI transcript: ${name}`);
+  const {text, complete} = await gemini([part, {text: VERBATIM}]);
+  load(complete ? text : text + "\n\n[INCOMPLETE TRANSCRIPT]", name, id, part, `AI verbatim transcript: ${name}`);
   return complete;
 }
 
@@ -292,7 +293,8 @@ async function receiveShared() {
       list.items.add(new File([await item.blob()], name, {type: item.headers.get("Content-Type")}));
       $("file").files = list.files;
       showChosen();
-      say(`Received ${name}. Tap Extract with AI.`);
+      say(`Received ${name}.`);
+      start();
     }
     await cache.delete("shared-text");
     await cache.delete("shared-file");
@@ -300,7 +302,8 @@ async function receiveShared() {
   const link = (text.match(/https?:\/\/\S+/) || [])[0];
   if (link && !$("file").files.length) {
     $("url").value = link;
-    say("Link received. Tap Extract with AI.");
+    say("Link received.");
+    start();
   }
   if (location.search) history.replaceState(null, "", location.pathname);
 }
@@ -321,7 +324,7 @@ function needKey() {
   openDoor();
   stage(2);
   $("key").focus();
-  say("Now paste your AI key, then tap Extract with AI again.");
+  say("Now paste your AI key, then tap Get transcript again.");
   return true;
 }
 
@@ -358,29 +361,20 @@ function useRaw(text, name) {
 
 const isTextFile = file => /\.(txt|srt|vtt)$/i.test(file.name);
 
+// Starts as soon as a link, file or recording is added.
+function start() {
+  if (!$("go").disabled) $("go").onclick();
+}
+$("url").addEventListener("paste", () => setTimeout(() => { if (youtubeId($("url").value.trim())) start(); }));
+$("url").addEventListener("keydown", e => { if (e.key === "Enter") start(); });
+
 $("go").onclick = async () => {
   const file = $("file").files[0];
-  if ($("paste").value.trim()) return useRaw($("paste").value, $("url").value.trim() || "pasted text");
   if (file && isTextFile(file)) return useRaw(await file.text(), file.name);
   if (file) return extractFile(file);
   extractLink();
 };
 
-// Never calls the AI. A web page cannot read YouTube captions itself, so for a link the user copies them.
-$("raw").onclick = async () => {
-  const file = $("file").files[0];
-  const url = $("url").value.trim();
-  $("watch").hidden = true;
-  if ($("paste").value.trim()) return useRaw($("paste").value, url || "pasted text");
-  if (file && isTextFile(file)) return useRaw(await file.text(), file.name);
-  if (file) return say("Audio and video need speech recognition. Use Extract with AI, or a subtitle file.");
-  const id = youtubeId(url);
-  if (!id) return say("Paste a transcript, or choose a .txt, .srt or .vtt file.");
-  $("watch").href = `https://www.youtube.com/watch?v=${id}`;
-  $("watch").hidden = false;
-  say("Open the video, tap Show transcript, copy the text, paste it in the box, then tap Extract without AI.");
-  $("paste").focus();
-};
 $("txt").onclick = () => download(new Blob([shown], {type: "text/plain;charset=utf-8"}), "txt");
 // A .docx file is a zip of XML parts. This writes one without any library.
 function crc32(bytes) {
@@ -442,7 +436,7 @@ $("copy").onclick = async () => {
   catch (e) { say("Could not copy on this device. Use Save text file instead."); }
 };
 $("word").onclick = () => download(docx(shown), "docx");
-// Recording stays on this device until Extract with AI sends it to the AI.
+// Recording stays on this device until Get transcript sends it to the AI.
 let recorder = null, clockTimer = 0, recording = null;
 
 function showChosen() {
@@ -456,7 +450,7 @@ function setFile(file) {
   const list = new DataTransfer();
   list.items.add(file);
   $("file").files = list.files;
-  $("url").value = $("paste").value = "";
+  $("url").value = "";
   showChosen();
 }
 
@@ -508,7 +502,8 @@ async function record(video) {
         const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
         recording = new File([ready], `recording_${stamp}.${extension}`, {type: ready.type});
         setFile(recording);
-        say("Recording ready. Tap Extract with AI.");
+        say("Recording ready.");
+        start();
       } catch (e) { say("Could not prepare the recording: " + e.message); }
     };
     recorder.start(1000);
@@ -542,10 +537,9 @@ $("keep").onclick = () => {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 };
-$("paste").oninput = () => { $("file").value = ""; showChosen(); };
 // The newest choice wins: typing a link clears the file, choosing a file clears the link.
 $("url").oninput = () => { $("file").value = ""; showChosen(); };
-$("file").onchange = () => { $("url").value = ""; $("paste").value = ""; showChosen(); };
+$("file").onchange = () => { $("url").value = ""; showChosen(); start(); };
 $("changeKey").onclick = () => { $("keyRow").hidden = !$("keyRow").hidden; };
 
 function showOriginal() {
@@ -584,30 +578,7 @@ $("translate").onclick = () => {
 };
 $("original").onclick = showOriginal;
 
-const VERBATIM = "Transcribe this recording strictly word for word in the language spoken. Keep every filler (um, uh), repetition, " +
-  "stutter, false start and grammatical mistake exactly as said. Do not correct, shorten, translate or skip anything. " +
-  "Write [inaudible] where you cannot make out the words; never guess. Start a new line every one or two sentences, " +
-  "each beginning with its start time as [MM:SS] or [H:MM:SS]. Reply with the transcript only.";
 
-$("verbatim").onclick = () => {
-  if (!media) return say("This is already your raw text. Verbatim needs a link, audio or video.");
-  if (needKey()) return;
-  const showVerbatim = () => {
-    original = verbatimText;
-    arranged = summaryText = "";
-    stopSearch();
-    originalHead = `AI verbatim transcript: ${source}`;
-    $("printHead").textContent = originalHead;
-    show(original);
-  };
-  if (verbatimText) return showVerbatim();
-  run(async () => {
-    const {text, complete} = await gemini([media, {text: VERBATIM}]);
-    verbatimText = complete ? text : text + "\n\n[INCOMPLETE TRANSCRIPT]";
-    showVerbatim();
-    return complete;
-  });
-};
 
 async function share(data, fallback) {
   try {
@@ -719,7 +690,7 @@ function openTab(n) {
     } else showOriginal();
     return to($("actions"));
   }
-  if (!original) return say("Extract with AI first.");
+  if (!original) return say("Get transcript first.");
   if (n === 4) return to($("ask"));
   if (!summaryText) {
     say("Tap Summary tree to build it.");
