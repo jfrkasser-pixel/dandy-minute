@@ -472,7 +472,16 @@ $("go").onclick = async () => {
     if (file) return say("Audio and video need AI. Choose AI extraction, or add a .srt, .vtt or .txt file.");
     const pasted = $("raw").value.trim();
     if (pasted) return useRaw(pasted, $("url").value.trim() || "pasted text");
-    return say("Paste the transcript in the box first. A link alone can't be read without AI.");
+    const id = youtubeId($("url").value.trim());
+    if (!id) return say("Paste a YouTube link or a transcript first.");
+    say("Fetching captions...");
+    try {
+      const res = await fetch(`captions?v=${id}`);
+      if (res.status === 502) return say("No captions: " + await res.text());
+      if (!res.ok) return say("A link without AI only works at http://localhost:8000 with dandy_server.py running.");
+      useRaw(await res.text(), `https://www.youtube.com/watch?v=${id}`);
+    } catch (e) { say("Could not reach the Python helper. Is dandy_server.py still running?"); }
+    return;
   }
   if (file) return extractFile(file);
   extractLink();
