@@ -480,8 +480,13 @@ async function askGemini(stage) {
   } else {
     if (!transcript) return say("Get the transcript into the app first (stage 1).");
     keep("transcript", transcript);
-    ask = `Start your answer with the line DANDY-${stage}. ${ask}\n\nTRANSCRIPT:\n${transcript}`;
-    data = {text: ask};
+    // Long text goes in a file, with the earlier stages so each one builds on the last.
+    const earlier = [2, 3, 4].filter(n => n < stage && recall("note:" + n))
+      .map(n => `\n\nSTAGE ${n} ANSWER:\n${recall("note:" + n)}`).join("");
+    const content = `${ask}\nBuild on any earlier stage answers below, and check them against the transcript.${earlier}\n\nTRANSCRIPT:\n${transcript}`;
+    const attached = new File([content], `dandy-stage-${stage}.txt`, {type: "text/plain"});
+    ask = `Follow the instructions at the top of the attached file dandy-stage-${stage}.txt. Start your answer with the line DANDY-${stage}.`;
+    data = {files: [attached], text: ask};
   }
   const back = "Then share or paste Gemini's answer back here.";
   if (navigator.share && (!navigator.canShare || navigator.canShare(data))) {
@@ -490,11 +495,17 @@ async function askGemini(stage) {
       return say("Choose Gemini. " + back);
     } catch (e) { if (e.name === "AbortError") return; }
   }
+  if (data.files && stage > 1) {
+    const save = document.createElement("a");
+    save.href = URL.createObjectURL(data.files[0]);
+    save.download = data.files[0].name;
+    save.click();
+  }
   try {
     await navigator.clipboard.writeText(ask);
     window.open("https://gemini.google.com/app", "_blank", "noopener");
-    say("Prompt copied. Paste it into Gemini" + (stage === 1 && file ? " and attach your file. " : ". ") + back);
-  } catch (e) { say("Could not share or copy the prompt. A very long transcript may be too big to share."); }
+    say("Prompt copied. Paste it into Gemini" + (stage > 1 ? " and attach the downloaded file. " : file ? " and attach your file. " : ". ") + back);
+  } catch (e) { say("Could not share or copy the prompt. Open gemini.google.com and attach the file yourself."); }
 }
 document.querySelectorAll("#asks button").forEach(btn => { btn.onclick = () => askGemini(+btn.dataset.stage); });
 
