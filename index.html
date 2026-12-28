@@ -152,14 +152,18 @@ body.busy #fresco .human, body.busy #fresco .joints, body.busy #fresco .touch { 
 <div class="row" id="rawBox" hidden>
   <textarea id="raw" rows="5" placeholder="Paste a transcript here (on YouTube: description, then Show transcript), or add a .srt, .vtt or .txt file"></textarea>
 </div>
-<div class="row">
-  <span>Ask Gemini, no API key:</span>
-</div>
-<div class="row" id="asks">
-  <button type="button" data-stage="1">1 Extract</button>
-  <button type="button" data-stage="2">2 Golden door</button>
-  <button type="button" data-stage="3">3 Tree</button>
-  <button type="button" data-stage="4">4 Guide</button>
+<div class="meta">Tap a stage to send its prompt. Right-click or press and hold to edit it and choose where it goes.</div>
+<div id="editor" hidden>
+  <div class="row"><strong id="editName"></strong></div>
+  <div class="row"><textarea id="promptText" rows="7" aria-label="Prompt"></textarea></div>
+  <div class="row">
+    <select id="browser" aria-label="Browser or AI service">
+      <option value="share">Share menu (pick an app)</option><option value="comet">Perplexity Comet</option><option value="dia">Dia (Mac)</option>
+      <option value="fellou">Fellou</option><option value="genspark">Genspark</option><option value="gemini">Gemini</option><option value="claude">Claude</option>
+      <option value="openai">ChatGPT</option><option value="kimi">Kimi</option><option value="qwen">Qwen</option><option value="deepseek">DeepSeek</option>
+    </select>
+  </div>
+  <div class="row"><button id="savePrompt" type="button">Save</button><button id="resetPrompt" type="button">Reset</button><button id="closeEditor" type="button">Close</button></div>
 </div>
 <div class="row" id="notes" hidden></div>
 <div class="row">
@@ -435,7 +439,7 @@ function mimeType(file) {
   return file.type || "audio/mpeg";
 }
 
-// Forwards one prompt per stage to Gemini, under the person's own Google sign-in.
+// Forwards one prompt per stage to the chosen service, under the person's own sign-in.
 const PROMPTS = {
   1: "Transcribe this word for word in its original language, with a [MM:SS] timestamp on each line. Keep repetitions and hesitations. Do not summarise, translate or correct. Mark unclear words [inaudible]. If you cannot access the actual words, say so instead of guessing.",
   2: "You are the Golden Door. Using only the transcript below: 1) summarise it in 5 to 8 points, each with its timestamp; 2) separate facts, opinions and claims that need checking; 3) raise 5 open questions that deepen understanding, each tied to a timestamp. Do not invent anything.",
@@ -465,10 +469,17 @@ function showNotes() {
 }
 showNotes();
 
-async function askGemini(stage) {
+const SITES = {
+  comet: "https://www.perplexity.ai/", dia: "https://www.diabrowser.com/", fellou: "https://fellou.ai/",
+  genspark: "https://www.genspark.ai/", gemini: "https://gemini.google.com/app", claude: "https://claude.ai/new",
+  openai: "https://chatgpt.com/", kimi: "https://www.kimi.com/", qwen: "https://chat.qwen.ai/", deepseek: "https://chat.deepseek.com/"
+};
+
+async function askAI(stage) {
   const link = $("url").value.trim(), file = $("file").files[0];
   const transcript = $("out").textContent.trim();
-  let ask = PROMPTS[stage], data;
+  let ask = recall("prompt:" + stage) || PROMPTS[stage], data;
+  const target = recall("target:" + stage) || "share";
   if (stage === 1) {
     if (!link && !file) return say("Paste a video link or add a file first.");
     ask += file ? " Use the attached file." : " Video: " + link;
@@ -488,11 +499,11 @@ async function askGemini(stage) {
     ask = `Follow the instructions at the top of the attached file dandy-stage-${stage}.txt. Start your answer with the line DANDY-${stage}.`;
     data = {files: [attached], text: ask};
   }
-  const back = "Then share or paste Gemini's answer back here.";
-  if (navigator.share && (!navigator.canShare || navigator.canShare(data))) {
+  const back = "Then share or paste the answer back here.";
+  if (target === "share" && navigator.share && (!navigator.canShare || navigator.canShare(data))) {
     try {
       await navigator.share(data);
-      return say("Choose Gemini. " + back);
+      return say("Choose an app. " + back);
     } catch (e) { if (e.name === "AbortError") return; }
   }
   if (data.files && stage > 1) {
@@ -501,13 +512,34 @@ async function askGemini(stage) {
     save.download = data.files[0].name;
     save.click();
   }
+  // Start copying and open the site at once, or the browser may block the new tab.
+  const url = SITES[target] || SITES.gemini;
+  const copied = navigator.clipboard ? navigator.clipboard.writeText(ask) : Promise.reject();
+  window.open(url, "_blank", "noopener");
+  const attach = stage > 1 ? " and attach the downloaded file. " : file ? " and attach your file. " : ". ";
   try {
-    await navigator.clipboard.writeText(ask);
-    window.open("https://gemini.google.com/app", "_blank", "noopener");
-    say("Prompt copied. Paste it into Gemini" + (stage > 1 ? " and attach the downloaded file. " : file ? " and attach your file. " : ". ") + back);
-  } catch (e) { say("Could not share or copy the prompt. Open gemini.google.com and attach the file yourself."); }
+    await copied;
+    say("Prompt copied. Paste it there" + attach + back);
+  } catch (e) { say("Could not copy the prompt. Press and hold the stage to open it, then copy it yourself."); }
 }
-document.querySelectorAll("#asks button").forEach(btn => { btn.onclick = () => askGemini(+btn.dataset.stage); });
+
+let editing = 1, held = false;
+function editStage(n) {
+  editing = n;
+  $("editName").textContent = `Stage ${n} prompt`;
+  $("promptText").value = recall("prompt:" + n) || PROMPTS[n];
+  $("browser").value = recall("target:" + n) || "share";
+  $("editor").hidden = false;
+}
+$("savePrompt").onclick = () => {
+  const text = $("promptText").value.trim();
+  keep("prompt:" + editing, text === PROMPTS[editing] ? "" : text);
+  keep("target:" + editing, $("browser").value);
+  $("editor").hidden = true;
+  say(`Stage ${editing} saved.`);
+};
+$("resetPrompt").onclick = () => { $("promptText").value = PROMPTS[editing]; };
+$("closeEditor").onclick = () => { $("editor").hidden = true; };
 
 // Stage answers go to their own notes. Other long or timestamped text is a transcript.
 function takeAnswer(text) {
@@ -1008,7 +1040,23 @@ function openTab(n) {
   searchTree();
   to($("mcts"));
 }
-document.querySelectorAll("#path button").forEach((b, i) => { b.onclick = () => { openTab(i + 1); stage(i + 1); }; });
+document.querySelectorAll("#path button").forEach((b, i) => {
+  const n = i + 1;
+  let timer;
+  const cancel = () => clearTimeout(timer);
+  const edit = () => { cancel(); held = true; openTab(n); stage(n); editStage(n); };
+  b.style.webkitTouchCallout = "none";
+  b.style.userSelect = "none";
+  b.onpointerdown = () => { held = false; timer = setTimeout(edit, 600); };
+  b.onpointerup = b.onpointerleave = b.onpointercancel = cancel;
+  b.oncontextmenu = e => { e.preventDefault(); edit(); };
+  b.onclick = () => {
+    if (held) { held = false; return; }
+    openTab(n);
+    stage(n);
+    askAI(n);
+  };
+});
 // Monte Carlo tree search, drawn over the summary tree: select, expand, simulate, back up.
 let searchTimer = 0;
 
