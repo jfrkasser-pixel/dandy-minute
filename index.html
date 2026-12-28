@@ -161,6 +161,16 @@ body.busy #fresco .human, body.busy #fresco .robot, body.busy #fresco .spark { a
 @keyframes nudgeback { 0%, 100% { transform: translateX(18px); } 50% { transform: translateX(-10px); } }
 body.busy #fresco .human, body.busy #fresco .joints, body.busy #fresco .touch { animation-duration: 1.2s; }
 [hidden] { display: none !important; }
+#word, #pdf { display: none !important; }
+#export input { min-height: 0; }
+#report { display: none; }
+@media print {
+  body.report > *:not(#report) { display: none !important; }
+  body.report #report { display: block; }
+  #report * { animation: none !important; }
+  #report pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; }
+  #report svg { max-width: 420px; }
+}
 </style>
 </head>
 <body>
@@ -188,6 +198,14 @@ body.busy #fresco .human, body.busy #fresco .joints, body.busy #fresco .touch { 
   </div>
   <div class="row"><textarea id="promptText" rows="5" aria-label="Prompt for the selected stage"></textarea></div>
   <div class="meta"><span id="editName"></span> · changes save by themselves · <a href="#" id="resetPrompt">reset</a></div>
+</div>
+<div class="row"><label for="lang">Translate into</label><select id="lang"><option value="">No translation</option><option>English</option><option>French</option><option>Thai</option><option>Spanish</option><option>German</option><option>Italian</option><option>Portuguese</option><option>Arabic</option><option>Chinese</option><option>Japanese</option></select>
+  <button id="clear" type="button">Clear</button></div>
+<div class="row" id="export">
+  <span>Export:</span>
+  <label><input type="checkbox" value="1" checked> Transcript</label><label><input type="checkbox" value="2" checked> Golden door</label>
+  <label><input type="checkbox" value="3" checked> Tree</label><label><input type="checkbox" value="4" checked> Guide</label>
+  <button id="expWord" type="button">Word</button><button id="expPdf" type="button">PDF</button>
 </div>
 <div class="row" id="notes" hidden></div>
 <div class="row">
@@ -271,7 +289,7 @@ body.busy #fresco .human, body.busy #fresco .joints, body.busy #fresco .touch { 
   <svg id="graph" role="group" aria-label="Search tree"></svg>
   <ol id="path3"></ol>
   <div id="best" class="meta"></div>
-  <details><summary>Scheme expression</summary><pre id="schemeText"></pre></details>
+  <details open><summary>Scheme expression and memory</summary><pre id="schemeText"></pre></details>
 </div>
 <div id="ask" hidden>
   <h2>Ask about this topic</h2>
@@ -526,6 +544,10 @@ async function askAI(stage) {
   const transcript = $("out").textContent.trim();
   let ask = recall("prompt:" + stage) || PROMPTS[stage], data;
   const target = recall("target") || "share";
+  const lang = $("lang").value;
+  if (lang) ask += stage === 1
+    ? ` Then, directly under each line, add its ${lang} translation on a new line starting with "→". Keep the original line unchanged.`
+    : ` Write your answer in ${lang}, keeping the timestamps and the DANDY line.`;
   if (target === "app") return stage === 1 ? $("go").onclick() : say("Choose an app or service under Send to.");
   if (stage === 1) {
     if (!link && !file) return say("Paste a video link or add a file first.");
@@ -821,6 +843,51 @@ $("copy").onclick = async () => {
   catch (e) { say("Could not copy on this device. Use Save text file instead."); }
 };
 $("word").onclick = () => download(docx(shown), "docx");
+
+// Export the chosen parts together, or tick one to save it on its own.
+function parts() {
+  const want = [...document.querySelectorAll("#export input:checked")].map(x => +x.value), list = [];
+  if (want.includes(1) && original) list.push({title: "1 · Transcript", text: original});
+  if (want.includes(2) && recall("note:2")) list.push({title: "2 · Golden door", text: recall("note:2")});
+  if (want.includes(3)) {
+    if (original && !$("path3").children.length) searchTree();
+    const path = [...$("path3").children].map(li => li.textContent).join("\n");
+    const text = [recall("note:3"), path && `Best path (built on this device)\n${path}\n\n${$("schemeText").textContent}`].filter(Boolean).join("\n\n");
+    if (text) list.push({title: "3 · Tree", text, picture: !!path});
+  }
+  if (want.includes(4) && recall("note:4")) list.push({title: "4 · Guide", text: recall("note:4")});
+  if (!list.length) say("Nothing to export yet. Tick a stage that has a result.");
+  return list;
+}
+$("expWord").onclick = () => {
+  const list = parts();
+  if (list.length) download(docx(list.map(p => `${p.title}\n\n${p.text}`).join("\n\n\n")), "docx");
+};
+$("expPdf").onclick = () => {
+  const list = parts();
+  if (!list.length) return;
+  $("report")?.remove();
+  const report = document.createElement("div");
+  report.id = "report";
+  list.forEach(p => {
+    const head = document.createElement("h3"), body = document.createElement("pre");
+    head.textContent = p.title;
+    body.textContent = p.text;
+    report.append(head);
+    if (p.picture) report.append($("graph").cloneNode(true));
+    report.append(body);
+  });
+  document.body.append(report);
+  document.body.classList.add("report");
+  window.print();
+};
+$("lang").value = recall("lang");
+$("lang").onchange = () => keep("lang", $("lang").value);
+$("clear").onclick = () => {
+  if (!confirm("Clear the transcript and stage answers? Your key, prompts and tree memory are kept.")) return;
+  ["transcript", "note:2", "note:3", "note:4"].forEach(k => keep(k, ""));
+  location.reload();
+};
 // Recording stays on this device until Get transcript sends it to the AI.
 let recorder = null, clockTimer = 0, recording = null;
 
@@ -1293,6 +1360,28 @@ function search(atoms, library, start, iterations) {
   return {root, best, episodes, expr: chain(best[best.length - 1].used)};
 }
 
+function loadMemory() {
+  try {
+    const m = JSON.parse(localStorage.getItem("treeMemory"));
+    if (Array.isArray(m.patterns) && Array.isArray(m.seen)) return m;
+  } catch (e) {}
+  return {patterns: [], seen: []};
+}
+// Each new transcript is learned once. The 30 patterns with most support are kept.
+function remember(memory, library, text) {
+  let id = 0;
+  for (const c of text) id = (id * 31 + c.charCodeAt(0)) | 0;
+  if (memory.seen.includes(id)) return;
+  memory.seen.push(id);
+  for (const item of library) {
+    const known = memory.patterns.find(p => scheme(p.schema) === scheme(item.schema));
+    if (known) learn(known.belief, item.belief.mu);
+    else memory.patterns.push({schema: item.schema, belief: {...item.belief}});
+  }
+  memory.patterns = memory.patterns.sort((a, b) => b.belief.kappa - a.belief.kappa || b.belief.mu - a.belief.mu).slice(0, 30);
+  try { localStorage.setItem("treeMemory", JSON.stringify(memory)); } catch (e) {}
+}
+
 function searchTree() {
   const atoms = parseAtoms(original || "");
   $("graph").replaceChildren();
@@ -1303,9 +1392,11 @@ function searchTree() {
     $("best").textContent = "The tree needs at least two timestamped lines, such as [00:21] …";
     return;
   }
-  const first = search(atoms, [], Math.max(0, atoms.findIndex(a => a.role === "mechanism")), 60);
+  const memory = loadMemory();
+  const first = search(atoms, memory.patterns, Math.max(0, atoms.findIndex(a => a.role === "mechanism")), 60);
   const library = sleep(first.episodes);
-  const {root, best, expr} = search(atoms, library, 0, 60);
+  remember(memory, library, original);
+  const {root, best, expr} = search(atoms, library.concat(memory.patterns), 0, 60);
   searchScheme = scheme(expr) + "\nRecurring patterns:\n" + library.slice(0, 4).map(x => scheme(x.schema)).join("\n");
 
   // Draw the most visited branches, keeping the best path.
@@ -1357,6 +1448,7 @@ function searchTree() {
   });
   $("schemeText").textContent = `Best chain (mean ${best[best.length - 1].belief.mu.toFixed(2)})\n${scheme(expr)}\n\nPatterns kept after sleep\n` +
     library.slice(0, 4).map(x => `${x.belief.mu.toFixed(2)}  ${scheme(x.schema)}`).join("\n");
+  $("schemeText").textContent += `\n\nMemory: ${memory.patterns.length} patterns from ${memory.seen.length} transcript(s)`;
   $("best").textContent = "Tap a node to read that passage.";
 }
 $("send").onclick = ask;
