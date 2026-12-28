@@ -85,6 +85,8 @@ body.busy #path li.on { animation: glow 1s ease-in-out infinite alternate; }
 @keyframes gd-holes { to { stroke-dashoffset: -15; } }
 @keyframes gd-bob { 50% { transform: translateY(-3px); } }
 @keyframes gd-pulse { 50% { opacity: .3; } }
+/* Only the symbol, the key box, Word, PDF and Share stay under the transcript. */
+#provider, #model, #base, #keyRow label, #keyLink, #copy, #arrange, #summary, #target, #translate, #txt, #original, #changeKey, #ask { display: none !important; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 @media print { #path, #guide, #ideas { display: none !important; } .ts { background: none; padding: 0; } #out.tree > div { border: 0; animation: none; } }
 #path button { width: 100%; min-height: 36px; padding: 0; background: none; color: inherit; font-size: 12px; font-weight: 600; }
@@ -222,7 +224,7 @@ body.busy #fresco .human, body.busy #fresco .joints, body.busy #fresco .touch { 
   </select>
   <input id="model" type="text" aria-label="Model name" placeholder="Model name">
   <input id="base" type="url" placeholder="API address, for example https://example.com/v1" hidden>
-  <input id="key" type="password" autocomplete="off" placeholder="Paste your AI API key">
+  <input id="key" type="password" autocomplete="off" placeholder="Paste your AI API key (Gemini)">
   <label><input id="remember" type="checkbox" checked style="min-height:0"> Remember on this device</label>
   <a id="keyLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get a key</a>
 </div>
@@ -453,6 +455,7 @@ function load(text, name, id, part, head) {
   stopSearch();
   show(original);
   $("actions").hidden = false;
+  $("keyRow").hidden = false;
 }
 
 async function transcribe(part, name, id) {
@@ -703,7 +706,7 @@ try {
 function useRaw(text, name) {
   const id = youtubeId($("url").value.trim());
   load(clean(text), name, id, null, `Raw transcript (no AI): ${name}`);
-  say("Raw text loaded without AI. Tap Save text file to keep it.");
+  say("Raw text loaded without AI. Save it as Word or PDF below.");
 }
 
 const isTextFile = file => /\.(txt|srt|vtt)$/i.test(file.name);
@@ -1060,7 +1063,6 @@ function openTab(n) {
   if (n === 4) return to($("fresco"));
   if (!original) return say("Get transcript first.");
   if (!summaryText) {
-    say("Tap Summary tree to build it.");
     return to($("actions"));
   }
   $("printHead").textContent = `AI summary tree: ${source}`;
@@ -1206,11 +1208,11 @@ function storeKey() {
   } catch (e) {}
 }
 try {
-  $("provider").value = localStorage.getItem("provider") || "gemini";
+  $("provider").value = "gemini";
   $("base").value = localStorage.getItem("base") || "";
 } catch (e) {}
 chooseProvider();
-$("remember").checked = !!$("key").value;
+$("remember").checked = true;
 $("provider").onchange = chooseProvider;
 $("model").onchange = () => { try { localStorage.setItem("model:" + $("provider").value, $("model").value.trim()); } catch (e) {} };
 // A new address must not receive a key saved for the old one.
