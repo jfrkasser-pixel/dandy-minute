@@ -135,6 +135,7 @@ body.busy #fresco .human, body.busy #fresco .robot, body.busy #fresco .spark { a
 @keyframes nudge { 0%, 100% { transform: translateX(-18px); } 50% { transform: translateX(10px); } }
 @keyframes nudgeback { 0%, 100% { transform: translateX(18px); } 50% { transform: translateX(-10px); } }
 body.busy #fresco .human, body.busy #fresco .joints, body.busy #fresco .touch { animation-duration: 1.2s; }
+[hidden] { display: none !important; }
 </style>
 </head>
 <body>
@@ -152,25 +153,23 @@ body.busy #fresco .human, body.busy #fresco .joints, body.busy #fresco .touch { 
 <div class="row" id="rawBox" hidden>
   <textarea id="raw" rows="5" placeholder="Paste a transcript here (on YouTube: description, then Show transcript), or add a .srt, .vtt or .txt file"></textarea>
 </div>
-<div class="meta">Tap a stage to send its prompt. Right-click or press and hold to edit it and choose where it goes.</div>
-<div id="editor" hidden>
-  <div class="row"><strong id="editName"></strong></div>
-  <div class="row"><textarea id="promptText" rows="7" aria-label="Prompt"></textarea></div>
-  <div class="row">
-    <select id="browser" aria-label="Browser or AI service">
-      <option value="share">Share menu (pick an app)</option><option value="comet">Perplexity Comet</option><option value="dia">Dia (Mac)</option>
+<div id="editor">
+  <div class="row"><label for="browser">Send to</label>
+    <select id="browser">
+      <option value="share">Share menu (pick an app)</option><option value="app">This app (stage 1 only)</option><option value="comet">Perplexity Comet</option><option value="dia">Dia (Mac)</option>
       <option value="fellou">Fellou</option><option value="genspark">Genspark</option><option value="gemini">Gemini</option><option value="claude">Claude</option>
       <option value="openai">ChatGPT</option><option value="kimi">Kimi</option><option value="qwen">Qwen</option><option value="deepseek">DeepSeek</option>
     </select>
   </div>
-  <div class="row"><button id="savePrompt" type="button">Save</button><button id="resetPrompt" type="button">Reset</button><button id="closeEditor" type="button">Close</button></div>
+  <div class="row"><textarea id="promptText" rows="5" aria-label="Prompt for the selected stage"></textarea></div>
+  <div class="meta"><span id="editName"></span> · changes save by themselves · <a href="#" id="resetPrompt">reset</a></div>
 </div>
 <div class="row" id="notes" hidden></div>
 <div class="row">
   <input id="url" type="url" placeholder="Paste a public YouTube link">
-  <button id="add">➕ Add</button>
+  <button id="add" class="plain">➕ Add a file or recording</button>
   <input id="file" type="file" accept="audio/*,video/*,.txt,.srt,.vtt" hidden>
-  <button id="go">Get transcript</button>
+  <button id="go" hidden>Get transcript</button>
 </div>
 <div class="row" id="addMenu" hidden>
   <button id="recAudio">🎤 Record audio</button>
@@ -479,7 +478,8 @@ async function askAI(stage) {
   const link = $("url").value.trim(), file = $("file").files[0];
   const transcript = $("out").textContent.trim();
   let ask = recall("prompt:" + stage) || PROMPTS[stage], data;
-  const target = recall("target:" + stage) || "share";
+  const target = recall("target") || "share";
+  if (target === "app") return stage === 1 ? $("go").onclick() : say("Choose an app or service under Send to.");
   if (stage === 1) {
     if (!link && !file) return say("Paste a video link or add a file first.");
     ask += file ? " Use the attached file." : " Video: " + link;
@@ -528,18 +528,12 @@ function editStage(n) {
   editing = n;
   $("editName").textContent = `Stage ${n} prompt`;
   $("promptText").value = recall("prompt:" + n) || PROMPTS[n];
-  $("browser").value = recall("target:" + n) || "share";
-  $("editor").hidden = false;
 }
-$("savePrompt").onclick = () => {
-  const text = $("promptText").value.trim();
-  keep("prompt:" + editing, text === PROMPTS[editing] ? "" : text);
-  keep("target:" + editing, $("browser").value);
-  $("editor").hidden = true;
-  say(`Stage ${editing} saved.`);
-};
-$("resetPrompt").onclick = () => { $("promptText").value = PROMPTS[editing]; };
-$("closeEditor").onclick = () => { $("editor").hidden = true; };
+$("promptText").oninput = () => keep("prompt:" + editing, $("promptText").value.trim() === PROMPTS[editing] ? "" : $("promptText").value);
+$("resetPrompt").onclick = e => { e.preventDefault(); keep("prompt:" + editing, ""); editStage(editing); };
+$("browser").value = recall("target") || "share";
+$("browser").onchange = () => keep("target", $("browser").value);
+editStage(1);
 
 // Stage answers go to their own notes. Other long or timestamped text is a transcript.
 function takeAnswer(text) {
@@ -557,7 +551,7 @@ function takeAnswer(text) {
   document.querySelector('input[value="raw"]').checked = true;
   setMode();
   $("raw").value = text;
-  say("Received. Tap Get transcript.");
+  say("Received. Tap 1 · Extract.");
   return true;
 }
 
@@ -607,7 +601,7 @@ function needKey() {
   openDoor();
   stage(2);
   $("key").focus();
-  say("Now paste your AI key, then tap Get transcript again.");
+  say("Now paste your AI key, then tap 1 · Extract again.");
   return true;
 }
 
@@ -1044,7 +1038,7 @@ document.querySelectorAll("#path button").forEach((b, i) => {
   const n = i + 1;
   let timer;
   const cancel = () => clearTimeout(timer);
-  const edit = () => { cancel(); held = true; openTab(n); stage(n); editStage(n); };
+  const edit = () => { cancel(); held = true; openTab(n); stage(n); editStage(n); $("promptText").focus(); };
   b.style.webkitTouchCallout = "none";
   b.style.userSelect = "none";
   b.onpointerdown = () => { held = false; timer = setTimeout(edit, 600); };
@@ -1054,6 +1048,13 @@ document.querySelectorAll("#path button").forEach((b, i) => {
     if (held) { held = false; return; }
     openTab(n);
     stage(n);
+    editStage(n);
+    // Anything waiting in the big box is loaded first.
+    if (!$("rawBox").hidden && $("raw").value.trim()) {
+      $("go").onclick();
+      $("raw").value = "";
+      return;
+    }
     askAI(n);
   };
 });
