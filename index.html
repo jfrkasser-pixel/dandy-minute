@@ -1433,7 +1433,7 @@ function searchTree() {
     return list.sort((a, b) => a.used[a.used.length - 1] - b.used[b.used.length - 1]);
   };
   const svg = $("graph"), all = [];
-  svg.setAttribute("viewBox", "0 0 360 290");
+  svg.setAttribute("viewBox", "0 0 360 292");
   const place = (node, x, y, from) => {
     all.push({node, x, y, from});
     return all[all.length - 1];
@@ -1445,9 +1445,15 @@ function searchTree() {
     const leaves = top(kid, 2);
     leaves.forEach((leaf, j) => place(leaf, x + (leaves.length > 1 ? (j ? 30 : -30) : 0), 232, k));
   });
+  all.forEach(a => all.forEach(b => {
+    if (b.y - a.y !== 94 || b.from === a) return;
+    const words = node => atoms[node.used[node.used.length - 1]].words;
+    if (words(a.node).some(w => words(b.node).includes(w))) draw("line", {x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: "synapse"}, svg);
+  }));
   all.filter(p => p.from).forEach(p => {
     const on = best.includes(p.node);
-    draw("path", {d: `M${p.from.x} ${p.from.y + 44}C${p.from.x} ${p.from.y + 64} ${p.x} ${p.y - 54} ${p.x} ${p.y - 34}`, class: on ? "best" : "", pathLength: 100}, svg);
+    draw("path", {d: `M${p.from.x} ${p.from.y + 44}C${p.from.x} ${p.from.y + 64} ${p.x} ${p.y - 54} ${p.x} ${p.y - 34}`, class: on ? "best" : "", pathLength: 100}, svg).style.strokeWidth = 1 + 5 * Math.sqrt(p.node.visits / root.visits);
+    if (on) draw("circle", {r: 3, class: "pulse"}, svg).style.offsetPath = `path("M${p.from.x} ${p.from.y}L${p.x} ${p.y}")`;
   });
   all.forEach((p, i) => {
     const atom = atoms[p.node.used[p.node.used.length - 1]], g = draw("g", {class: best.includes(p.node) ? "best" : "", tabindex: 0}, svg);
@@ -1459,6 +1465,7 @@ function searchTree() {
     draw("text", {x: p.x, y: p.y + 27}, g).textContent = atom.from;
     draw("text", {x: p.x, y: p.y + 39, class: "role"}, g).textContent = atom.role;
     draw("title", {}, g).textContent = `${atom.from}–${atom.to} ${atom.role}: ${atom.words.join(", ")} (mean ${p.node.belief.mu.toFixed(2)}, ${p.node.visits} visits)`;
+    draw("text", {x: p.x, y: p.y + 50, class: "role"}, g).textContent = `N ${p.node.visits} · Q ${p.node.belief.mu.toFixed(2)}`;
     g.onclick = () => pick(atom);
   });
   const pick = atom => {
@@ -1503,6 +1510,51 @@ if (!$("key").value) $("remember").checked = true;
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 receiveShared().catch(err => say("Could not open the shared item: " + err.message));
+</script>
+<style>
+#graph { background: #0b1022; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+#graph line.synapse { stroke: #38bdf8; stroke-width: .8; opacity: .3; stroke-dasharray: 3 4; }
+#graph path { stroke: #38bdf8; }
+#graph path.best { stroke: #fbbf24; filter: drop-shadow(0 0 3px #fbbf24); }
+#graph g path.bell { stroke: #7dd3fc; }
+#graph g circle { fill: #13233f; stroke: #7dd3fc; filter: drop-shadow(0 0 4px #38bdf8); }
+#graph g.best circle { fill: #fbbf24; stroke: #fde68a; }
+#graph text { fill: #e2e8f0; }
+#graph text.role { fill: #94a3b8; }
+#graph circle.pulse { fill: #fff; offset-distance: 0%; animation: fire 1.8s linear infinite; }
+@keyframes fire { to { offset-distance: 100%; } }
+#sigil { max-width: 360px; margin: 18px auto; text-align: center; }
+#sigil > svg { width: 110px; height: 82px; background: #fff; border-radius: 14px; }
+#sigil .tape { display: flex; justify-content: center; font: bold 14px monospace; }
+#sigil .tape span { width: 34px; padding: 6px 0; border: 1px solid #64748b; position: relative; }
+#sigil .tape span.head { background: #fbbf24; color: #111; }
+#sigil .tape span.head::before { content: "▼"; position: absolute; top: -17px; left: 0; right: 0; color: #fbbf24; }
+#sigil .tape { margin-top: 18px; }
+@media print { #sigil { display: none !important; } }
+</style>
+<script>
+// The symbol of the current stage, reading a Fibonacci tape like a Turing machine head.
+(() => {
+  const box = document.createElement("div");
+  box.id = "sigil";
+  document.body.append(box);
+  const buttons = document.querySelectorAll("#path button");
+  const show = n => {
+    const icon = buttons[n - 1].querySelector("svg").cloneNode(true);
+    const tape = document.createElement("div");
+    tape.className = "tape";
+    [1, 1, 2, 3, 5, 8, 13, 21].forEach((v, i) => {
+      const cell = document.createElement("span");
+      cell.textContent = v;
+      if (i === n) cell.className = "head";
+      tape.append(cell);
+    });
+    box.replaceChildren(icon, tape);
+    box.setAttribute("aria-label", "Current stage " + n);
+  };
+  buttons.forEach((b, i) => ["click", "contextmenu"].forEach(e => b.addEventListener(e, () => show(i + 1))));
+  show(1);
+})();
 </script>
 </body>
 </html>
