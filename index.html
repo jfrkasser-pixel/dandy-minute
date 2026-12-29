@@ -545,6 +545,7 @@ async function askAI(stage) {
   let ask = recall("prompt:" + stage) || PROMPTS[stage], data;
   const target = recall("target") || "share";
   const lang = $("lang").value;
+  if (lang && stage === 1) ask = ask.replace("summarise, translate or correct", "summarise or correct");
   if (lang) ask += stage === 1
     ? ` Then, directly under each line, add its ${lang} translation on a new line starting with "→". Keep the original line unchanged.`
     : ` Write your answer in ${lang}, keeping the timestamps and the DANDY line.`;
@@ -882,7 +883,10 @@ $("expPdf").onclick = () => {
   window.print();
 };
 $("lang").value = recall("lang");
-$("lang").onchange = () => keep("lang", $("lang").value);
+$("lang").onchange = () => {
+  keep("lang", $("lang").value);
+  say($("lang").value ? `The next prompt will ask for ${$("lang").value}.` : "No translation will be asked.");
+};
 $("clear").onclick = () => {
   if (!confirm("Clear the transcript and stage answers? Your key, prompts and tree memory are kept.")) return;
   ["transcript", "note:2", "note:3", "note:4"].forEach(k => keep(k, ""));
