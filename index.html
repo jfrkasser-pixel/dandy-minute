@@ -960,7 +960,11 @@ async function record(video) {
   }
   const chunks = [], limit = video ? 180 : 420;
   try {
-    recorder = new MediaRecorder(stream, {audioBitsPerSecond: 64000, videoBitsPerSecond: 500000});
+    const options = {audioBitsPerSecond: 64000, videoBitsPerSecond: 500000};
+    // MP4 video is accepted by more apps and AI services than WebM. Audio is converted to WAV below.
+    const mp4 = video && ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4"].find(t => MediaRecorder.isTypeSupported?.(t));
+    if (mp4) options.mimeType = mp4;
+    recorder = new MediaRecorder(stream, options);
     recorder.ondataavailable = e => chunks.push(e.data);
     recorder.onstop = async () => {
       clearInterval(clockTimer);
