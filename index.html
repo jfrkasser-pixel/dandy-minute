@@ -1281,7 +1281,7 @@ function parseAtoms(text) {
     const count = new Map();
     for (const w of lower.match(/[\p{L}\p{M}]{4,}/gu) || []) if (!STOP.has(w)) count.set(w, (count.get(w) || 0) + 1);
     const words = [...count].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 3).map(e => e[0]).sort();
-    atoms.push({from: part[0].from, to: part[part.length - 1].to, role, words, text: body,
+    atoms.push({all: [...count.keys()], from: part[0].from, to: part[part.length - 1].to, role, words, text: body,
       expr: ["node", ["span", part[0].from, part[part.length - 1].to], ["role", role], ["concepts", words]]});
   }
   return atoms;
@@ -1347,21 +1347,77 @@ function seeded(a) {
   };
 }
 
+// Words are associated when they share passages more often than chance (normalised PMI, 0 to 1).
+function association(atoms) {
+  const n = atoms.length, has = w => atoms.filter(a => a.all.includes(w)).length, cache = new Map();
+  const pair = (w, v) => {
+    if (w === v) return 1;
+    const key = w < v ? w + " " + v : v + " " + w;
+    if (!cache.has(key)) {
+      const both = atoms.filter(a => a.all.includes(w) && a.all.includes(v)).length / n;
+      cache.set(key, !both ? 0 : both === 1 ? 0 : Math.max(0, Math.log(both / (has(w) / n * has(v) / n)) / -Math.log(both)));
+    }
+    return cache.get(key);
+  };
+  const context = (i, j) => {
+    const a = atoms[i].words, b = atoms[j].words;
+    return a.length && b.length ? a.reduce((t, w) => t + Math.max(...b.map(v => pair(w, v))), 0) / a.length : 0;
+  };
+  return {pair, context};
+}
+
+// Semantic roots: the passage's key words, each feeding on its most associated words.
+function drawRoots(atom, atoms, links) {
+  let svg = $("roots");
+  if (!svg) {
+    svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.id = "roots";
+    svg.setAttribute("viewBox", "0 0 360 170");
+    svg.setAttribute("aria-label", "Semantic root tree");
+    $("graph").after(svg);
+  }
+  svg.replaceChildren();
+  const vocabulary = [...new Set(atoms.flatMap(a => a.all))];
+  const label = (x, y, text) => draw("text", {x, y}, svg).textContent = text.slice(0, 13);
+  atom.words.forEach((word, i) => {
+    const x = 360 / atom.words.length * (i + 0.5);
+    draw("path", {d: `M180 0C180 35 ${x} 15 ${x} 48`}, svg).style.strokeWidth = 4;
+    label(x, 62, word);
+    vocabulary.filter(v => !atom.words.includes(v)).map(v => [v, links.pair(word, v)]).filter(e => e[1] > 0)
+      .sort((a, b) => b[1] - a[1]).slice(0, 3).forEach(([v, value], k) => {
+        const y = 96 + k * 28;
+        draw("path", {d: `M${x} 68Q${x - 52} ${y - 20} ${x - 34} ${y - 4}`}, svg).style.strokeWidth = 0.5 + 3 * value;
+        label(x, y, `${v} ${value.toFixed(2)}`);
+      });
+  });
+}
+
+const LAB = {weights: [45, 35, 20], runs: 60, timer: 0};
+const shares = () => { const total = LAB.weights.reduce((a, b) => a + b, 0) || 1; return LAB.weights.map(w => w / total); };
+
 function search(atoms, library, start, iterations) {
+  const links = association(atoms);
   const random = seeded(2026), episodes = [], depth = Math.min(3, atoms.length);
   const chain = used => used.slice(1).reduce((c, i) => [atoms[i].role === "fragility" ? "critiqued-by" : "supported-by", c, atoms[i].expr], atoms[used[0]].expr);
   const score = used => {
     if (used.length < 2) return 0.3;
     const roles = used.map(i => atoms[i].role);
     let shared = 0;
-    for (let k = 1; k < used.length; k++) shared += atoms[used[k]].words.filter(w => atoms[used[k - 1]].words.includes(w)).length;
+    for (let k = 1; k < used.length; k++) shared += links.context(used[k - 1], used[k]);
     const inOrder = used.every((v, k) => !k || v > used[k - 1]) ? 1 : 0.7;
-    return 0.45 * new Set(roles).size / roles.length + 0.35 * Math.min(1, shared / (used.length - 1)) + 0.2 * inOrder;
+    const [wr, wc, wt] = shares();
+    return wr * new Set(roles).size / roles.length + wc * Math.min(1, shared / (used.length - 1)) + wt * inOrder;
   };
-  const make = (used, parent) => ({used, parent, visits: 0, kids: [], belief: prior(library, chain(used))});
-  const uct = n => n.belief.mu + 1.25 * spread(n.belief) * (n.visits ? Math.sqrt(Math.log((n.parent ? n.parent.visits : 1) + 1) / n.visits) : 1);
+  // P(j | i): how strongly passage j's words follow from passage i's, shared among the candidates.
+  const weight = used => {
+    if (used.length < 2) return 1;
+    const from = used[used.length - 2], free = atoms.map((_, j) => j).filter(j => !used.slice(0, -1).includes(j));
+    return (links.context(from, used[used.length - 1]) + 0.05) / free.reduce((t, j) => t + links.context(from, j) + 0.05, 0);
+  };
+  const make = (used, parent) => ({used, parent, visits: 0, kids: [], p: weight(used), belief: prior(library, chain(used))});
+  const uct = n => n.belief.mu + 1.25 * spread(n.belief) * (n.visits ? Math.sqrt(Math.log((n.parent ? n.parent.visits : 1) + 1) / n.visits) : 1) + n.p * Math.sqrt(n.parent ? n.parent.visits : 1) / (1 + n.visits);
   const rest = used => atoms.map((_, i) => i).filter(i => !used.includes(i));
-  const root = make([start], null);
+  const root = make([start], null), trace = [];
   for (let t = 0; t < iterations; t++) {
     let node = root;
     while (node.kids.length && node.used.length < depth) node = node.kids.reduce((a, b) => uct(b) > uct(a) ? b : a);
@@ -1377,13 +1433,14 @@ function search(atoms, library, start, iterations) {
     const reward = score(used);
     episodes.push({expr: chain(used), reward});
     for (let n = node; n; n = n.parent) { n.visits++; learn(n.belief, reward); }
+    trace.push({mu: root.belief.mu, sd: spread(root.belief)});
   }
   const best = [root];
   for (let n = root; n.kids.some(k => k.visits);) {
     n = n.kids.filter(k => k.visits).reduce((a, b) => b.belief.mu > a.belief.mu ? b : a);
     best.push(n);
   }
-  return {root, best, episodes, expr: chain(best[best.length - 1].used)};
+  return {root, best, episodes, trace, expr: chain(best[best.length - 1].used)};
 }
 
 function loadMemory() {
@@ -1408,6 +1465,44 @@ function remember(memory, library, text) {
   try { localStorage.setItem("treeMemory", JSON.stringify(memory)); } catch (e) {}
 }
 
+const stopPlay = () => { clearInterval(LAB.timer); LAB.timer = 0; };
+
+// A fold-out under the tree: reward weights, step and play, and how the root score settles.
+function drawLab(trace) {
+  if (!$("lab")) {
+    const lab = document.createElement("details");
+    lab.id = "lab";
+    lab.innerHTML = "<summary>Search controls and convergence</summary>" +
+      ["Role variety", "Word context", "Time order"].map((name, i) => `<label>${name} <output></output><input type="range" min="0" max="100" step="5" data-w="${i}"></label>`).join("") +
+      '<div class="row"><button type="button" id="labStep">Step +1</button><button type="button" id="labPlay">Play</button><button type="button" id="labReset">Reset</button></div>' +
+      '<svg id="labChart" viewBox="0 0 320 120" aria-label="Root average score by number of runs"></svg><div class="meta" id="labText"></div>';
+    $("roots").after(lab);
+    lab.querySelectorAll("input").forEach(x => { x.onchange = () => { stopPlay(); LAB.weights[+x.dataset.w] = +x.value; searchTree(); }; });
+    $("labStep").onclick = () => { stopPlay(); LAB.runs = Math.min(200, LAB.runs + 1); searchTree(); };
+    $("labReset").onclick = () => { stopPlay(); LAB.weights = [45, 35, 20]; LAB.runs = 60; searchTree(); };
+    $("labPlay").onclick = () => {
+      if (LAB.timer) return stopPlay();
+      LAB.runs = 1;
+      searchTree();
+      LAB.timer = setInterval(() => { LAB.runs += 1; searchTree(); if (LAB.runs >= 60) stopPlay(); }, 400);
+    };
+  }
+  const part = shares();
+  $("lab").querySelectorAll("input").forEach((x, i) => {
+    x.value = LAB.weights[i];
+    x.previousElementSibling.textContent = part[i].toFixed(2);
+  });
+  const chart = $("labChart");
+  chart.replaceChildren();
+  const x = i => 10 + 300 * i / Math.max(1, trace.length - 1), y = v => 110 - 100 * Math.min(1, Math.max(0, v));
+  const line = (value, cls) => draw("path", {d: trace.map((t, i) => `${i ? "L" : "M"}${x(i)} ${y(value(t))}`).join(""), class: cls}, chart);
+  line(t => t.mu + t.sd, "band");
+  line(t => t.mu - t.sd, "band");
+  line(t => t.mu, "mean");
+  const last = trace[trace.length - 1];
+  if (last) $("labText").textContent = `Runs ${trace.length} · root average ${last.mu.toFixed(2)} ± ${last.sd.toFixed(2)}. It shows the search settling, not whether an idea is true.`;
+}
+
 function searchTree() {
   const atoms = parseAtoms(original || "");
   $("graph").replaceChildren();
@@ -1422,7 +1517,7 @@ function searchTree() {
   const first = search(atoms, memory.patterns, Math.max(0, atoms.findIndex(a => a.role === "mechanism")), 60);
   const library = sleep(first.episodes);
   remember(memory, library, original);
-  const {root, best, expr} = search(atoms, library.concat(memory.patterns), 0, 60);
+  const {root, best, expr, trace} = search(atoms, library.concat(memory.patterns), 0, LAB.runs);
   searchScheme = scheme(expr) + "\nRecurring patterns:\n" + library.slice(0, 4).map(x => scheme(x.schema)).join("\n");
 
   // Draw the most visited branches, keeping the best path.
@@ -1468,7 +1563,9 @@ function searchTree() {
     draw("text", {x: p.x, y: p.y + 50, class: "role"}, g).textContent = `N ${p.node.visits} · Q ${p.node.belief.mu.toFixed(2)}`;
     g.onclick = () => pick(atom);
   });
+  const links = association(atoms);
   const pick = atom => {
+    drawRoots(atom, atoms, links);
     $("best").textContent = `${atom.from}–${atom.to} · ${atom.text.slice(0, 260)}${atom.text.length > 260 ? "…" : ""}`;
     const t = atom.from.split(":").reduce((n, v) => n * 60 + +v, 0);
     if (!$("player").hidden) seek(t);
@@ -1482,6 +1579,11 @@ function searchTree() {
   $("schemeText").textContent = `Best chain (mean ${best[best.length - 1].belief.mu.toFixed(2)})\n${scheme(expr)}\n\nPatterns kept after sleep\n` +
     library.slice(0, 4).map(x => `${x.belief.mu.toFixed(2)}  ${scheme(x.schema)}`).join("\n");
   $("schemeText").textContent += `\n\nMemory: ${memory.patterns.length} patterns from ${memory.seen.length} transcript(s)`;
+  const formula = "\n\nSemantic Bayesian MCTS\nA(w,v) = max(0, ln[p(w,v)/(p(w)p(v))] / -ln p(w,v))\nS(i,j) = mean over w in i of max A(w,v), v in j\nP(j|i) = (S(i,j)+0.05) / sum over k of (S(i,k)+0.05)\nSelect: mu + 1.25 sigma sqrt(ln(N+1)/n) + P sqrt(N)/(1+n)\nUpdate: mu' = (kappa mu + r)/(kappa+1), kappa' = kappa+1\nr = " + shares().map((w, i) => w.toFixed(2) + [" role variety", " context S", " time order"][i]).join(" + ");
+  $("schemeText").textContent += formula;
+  searchScheme += formula;
+  drawRoots(atoms[best[0].used[0]], atoms, links);
+  drawLab(trace);
   $("best").textContent = "Tap a node to read that passage.";
 }
 $("send").onclick = ask;
@@ -1556,5 +1658,20 @@ receiveShared().catch(err => say("Could not open the shared item: " + err.messag
   show(1);
 })();
 </script>
+<style>
+#roots { width: 100%; height: auto; background: #0b1022; border-radius: 12px; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+#roots path { fill: none; stroke: #c9a445; opacity: .7; }
+#roots text { fill: #e2e8f0; font: 10px sans-serif; text-anchor: middle; }
+</style>
+<style>
+#lab { margin-top: 8px; }
+#lab label { display: block; }
+#lab input[type=range] { width: 100%; }
+#labChart { width: 100%; background: #0b1022; border-radius: 10px; }
+#labChart path { fill: none; }
+#labChart path.mean { stroke: #38bdf8; stroke-width: 2; }
+#labChart path.band { stroke: #a78bfa; stroke-dasharray: 3 3; }
+@media print { #lab { display: none; } }
+</style>
 </body>
 </html>
