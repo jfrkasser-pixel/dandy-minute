@@ -1626,32 +1626,21 @@ receiveShared().catch(err => say("Could not open the shared item: " + err.messag
 #graph circle.pulse { fill: #fff; offset-distance: 0%; animation: fire 1.8s linear infinite; }
 @keyframes fire { to { offset-distance: 100%; } }
 #sigil { max-width: 360px; margin: 18px auto; text-align: center; }
-#sigil > svg { width: 110px; height: 82px; background: #fff; border-radius: 14px; }
-#sigil .tape { display: flex; justify-content: center; font: bold 14px monospace; }
-#sigil .tape span { width: 34px; padding: 6px 0; border: 1px solid #64748b; position: relative; }
-#sigil .tape span.head { background: #fbbf24; color: #111; }
-#sigil .tape span.head::before { content: "▼"; position: absolute; top: -17px; left: 0; right: 0; color: #fbbf24; }
-#sigil .tape { margin-top: 18px; }
+#sigil > svg:not(#door) { display: block; width: 100%; height: auto; margin: 0 auto; background: #fff; border-radius: 18px; }
 @media print { #sigil { display: none !important; } }
 </style>
 <script>
-// The symbol of the current stage, reading a Fibonacci tape like a Turing machine head.
+// One large animated symbol at the bottom: the one for the current stage.
 (() => {
-  const box = document.createElement("div");
+  const box = document.createElement("div"), door = $("door");
   box.id = "sigil";
   document.body.append(box);
   const buttons = document.querySelectorAll("#path button");
   const show = n => {
-    const icon = buttons[n - 1].querySelector("svg").cloneNode(true);
-    const tape = document.createElement("div");
-    tape.className = "tape";
-    [1, 1, 2, 3, 5, 8, 13, 21].forEach((v, i) => {
-      const cell = document.createElement("span");
-      cell.textContent = v;
-      if (i === n) cell.className = "head";
-      tape.append(cell);
-    });
-    box.replaceChildren(icon, tape);
+    // Stage 2 has its own full drawing; the other stages enlarge their animated icon.
+    const icon = n === 2 ? null : buttons[n - 1].querySelector("svg").cloneNode(true);
+    door.style.display = n === 2 ? "" : "none";
+    box.replaceChildren(door, ...(icon ? [icon] : []));
     box.setAttribute("aria-label", "Current stage " + n);
   };
   buttons.forEach((b, i) => ["click", "contextmenu"].forEach(e => b.addEventListener(e, () => show(i + 1))));
