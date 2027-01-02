@@ -1443,10 +1443,51 @@ function search(atoms, library, start, iterations) {
   return {root, best, episodes, trace, expr: chain(best[best.length - 1].used)};
 }
 
+// Fading inspired by ACT-R base-level learning: each use counts for less as days pass.
+const FADE = 0.5, FORGOTTEN = 0.15;
+const strength = p => p.uses.reduce((sum, t) => sum + Math.pow(1 + Math.max(0, Date.now() - t) / 864e5, -FADE), 0);
+// A faded pattern pulls less on the search.
+const recalled = memory => memory.patterns.map(p => ({schema: p.schema, belief: {...p.belief, kappa: 0.1 + p.belief.kappa * Math.min(1, strength(p))}}));
+
+// Memory branches: thick and bright when fresh, thin and faint when fading.
+function drawMemory(memory) {
+  if (!$("memory")) {
+    const box = document.createElement("details");
+    box.id = "memory";
+    box.open = true;
+    box.innerHTML = '<summary>Memory branches</summary><div id="memoryList"></div><div class="meta">B = ln Σ (1 + days since use)^−0.5. Bright is fresh, faint is fading.</div><button type="button" id="forget">Forget all</button>';
+    $("roots").after(box);
+    $("forget").onclick = () => {
+      if (!confirm("Erase the tree memory on this device?")) return;
+      try { localStorage.removeItem("treeMemory"); } catch (e) {}
+      searchTree();
+    };
+  }
+  $("memoryList").replaceChildren(...memory.patterns.slice(0, 8).map(p => {
+    const now = strength(p), row = document.createElement("div"), branch = document.createElement("i"), text = document.createElement("span");
+    const glow = Math.min(1, now);
+    row.style.opacity = 0.25 + 0.75 * glow;
+    branch.style.height = 2 + 8 * glow + "px";
+    const days = Math.floor((Date.now() - Math.max(...p.uses)) / 864e5);
+    const code = scheme(p.schema);
+    // A short label: the link type, the roles it joins and a few of its words.
+    const kind = (code.match(/^\(([\w-]+)/) || [, "pattern"])[1];
+    const roles = [...code.matchAll(/\(role ([^()]+)\)/g)].map(m => m[1]).join(" + ");
+    const words = [...code.matchAll(/\(concepts \(([^()]*)\)/g)].flatMap(m => m[1].split(" ")).slice(0, 4).join(", ");
+    text.textContent = `${kind}: ${roles}${words ? " (" + words + ")" : ""} · met ${p.uses.length}× · ${days ? days + " d ago" : "today"} · B ${(Math.round(Math.log(now) * 100) / 100 || 0).toFixed(2)}`;
+    row.append(branch, text);
+    return row;
+  }));
+}
+
 function loadMemory() {
   try {
     const m = JSON.parse(localStorage.getItem("treeMemory"));
-    if (Array.isArray(m.patterns) && Array.isArray(m.seen)) return m;
+    if (Array.isArray(m.patterns) && Array.isArray(m.seen)) {
+      m.patterns.forEach(p => { if (!Array.isArray(p.uses)) p.uses = [Date.now()]; });
+      m.patterns = m.patterns.filter(p => strength(p) >= FORGOTTEN).sort((a, b) => strength(b) - strength(a));
+      return m;
+    }
   } catch (e) {}
   return {patterns: [], seen: []};
 }
@@ -1458,10 +1499,10 @@ function remember(memory, library, text) {
   memory.seen.push(id);
   for (const item of library) {
     const known = memory.patterns.find(p => scheme(p.schema) === scheme(item.schema));
-    if (known) learn(known.belief, item.belief.mu);
-    else memory.patterns.push({schema: item.schema, belief: {...item.belief}});
+    if (known) { learn(known.belief, item.belief.mu); known.uses = known.uses.concat(Date.now()).slice(-10); }
+    else memory.patterns.push({schema: item.schema, belief: {...item.belief}, uses: [Date.now()]});
   }
-  memory.patterns = memory.patterns.sort((a, b) => b.belief.kappa - a.belief.kappa || b.belief.mu - a.belief.mu).slice(0, 30);
+  memory.patterns = memory.patterns.sort((a, b) => strength(b) - strength(a) || b.belief.kappa - a.belief.kappa).slice(0, 30);
   try { localStorage.setItem("treeMemory", JSON.stringify(memory)); } catch (e) {}
 }
 
@@ -1514,10 +1555,10 @@ function searchTree() {
     return;
   }
   const memory = loadMemory();
-  const first = search(atoms, memory.patterns, Math.max(0, atoms.findIndex(a => a.role === "mechanism")), 60);
+  const first = search(atoms, recalled(memory), Math.max(0, atoms.findIndex(a => a.role === "mechanism")), 60);
   const library = sleep(first.episodes);
   remember(memory, library, original);
-  const {root, best, expr, trace} = search(atoms, library.concat(memory.patterns), 0, LAB.runs);
+  const {root, best, expr, trace} = search(atoms, library.concat(recalled(memory)), 0, LAB.runs);
   searchScheme = scheme(expr) + "\nRecurring patterns:\n" + library.slice(0, 4).map(x => scheme(x.schema)).join("\n");
 
   // Draw the most visited branches, keeping the best path.
@@ -1584,6 +1625,7 @@ function searchTree() {
   searchScheme += formula;
   drawRoots(atoms[best[0].used[0]], atoms, links);
   drawLab(trace);
+  drawMemory(memory);
   $("best").textContent = "Tap a node to read that passage.";
 }
 $("send").onclick = ask;
@@ -1717,6 +1759,11 @@ function quillScene() {
 #labChart path.mean { stroke: #38bdf8; stroke-width: 2; }
 #labChart path.band { stroke: #a78bfa; stroke-dasharray: 3 3; }
 @media print { #lab { display: none; } }
+</style>
+<style>
+#memoryList div { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 12px; overflow-wrap: anywhere; }
+#memoryList i { flex: 0 0 48px; border-radius: 6px; background: #c9a445; box-shadow: 0 0 6px #fbbf24; }
+@media print { #memory { display: none; } }
 </style>
 </body>
 </html>
