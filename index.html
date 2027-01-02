@@ -1630,6 +1630,60 @@ receiveShared().catch(err => say("Could not open the shared item: " + err.messag
 @media print { #sigil { display: none !important; } }
 </style>
 <script>
+const LAWS = {"French": ["0. Un robot ne doit pas laisser", "l’humanité subir un mal.", "1. Il ne blesse jamais une personne", "et ne la laisse pas être blessée.", "2. Il suit les ordres humains, sauf", "s’ils violent la loi 1.", "3. Il se protège, sauf si cela", "viole la loi 1 ou 2."], "Thai": ["0. หุ่นยนต์ต้องไม่ปล่อยให้", "มนุษยชาติได้รับอันตราย", "1. ต้องไม่ทำร้ายคน หรือนิ่งเฉย", "ปล่อยให้คนได้รับอันตราย", "2. ทำตามคำสั่งมนุษย์ เว้นแต่", "จะขัดกับกฎข้อ 1", "3. ปกป้องตัวเอง เว้นแต่", "จะขัดกับกฎข้อ 1 หรือ 2"], "Spanish": ["0. Un robot no debe permitir", "que la humanidad sufra daño.", "1. Nunca debe herir a nadie, ni", "dejar que alguien salga herido.", "2. Obedece órdenes humanas, salvo", "si rompen la ley 1.", "3. Se cuida a sí mismo, salvo si", "eso rompe la ley 1 o 2."], "German": ["0. Ein Roboter darf nicht zulassen,", "dass der Menschheit Leid geschieht.", "1. Er verletzt nie einen Menschen", "und lässt keinen zu Schaden kommen.", "2. Er folgt Befehlen, außer wenn", "sie Gesetz 1 verletzen.", "3. Er schützt sich, außer wenn das", "Gesetz 1 oder 2 verletzt."], "Italian": ["0. Un robot non deve lasciare che", "l’umanità subisca un danno.", "1. Non ferisce mai una persona, né", "lascia che qualcuno si faccia male.", "2. Segue gli ordini umani, salvo", "se violano la legge 1.", "3. Protegge sé stesso, salvo se", "ciò viola la legge 1 o 2."], "Portuguese": ["0. Um robô não deve deixar que", "a humanidade sofra danos.", "1. Nunca fere uma pessoa, nem", "deixa que alguém se machuque.", "2. Segue ordens humanas, exceto", "se violarem a lei 1.", "3. Protege a si mesmo, exceto se", "isso violar a lei 1 ou 2."], "Arabic": ["0. يجب ألا يسمح الروبوت", "بأن تتأذى البشرية.", "1. لا يؤذي إنساناً أبداً، ولا يقف", "متفرجاً حين يتأذى إنسان.", "2. يطيع أوامر البشر، ما لم", "تخالف القانون 1.", "3. يحمي نفسه، ما لم يخالف ذلك", "القانون 1 أو 2."], "Chinese": ["0. 机器人不得让人类", "受到伤害。", "1. 不得伤害人，也不得", "坐视人受到伤害。", "2. 服从人类命令，", "除非违反第1条。", "3. 保护自己，", "除非违反第1或第2条。"], "Japanese": ["0. ロボットは人類が", "害を受けるのを許さない。", "1. 人を傷つけず、傷つくのを", "見過ごさない。", "2. 人の命令に従う。ただし", "第1条に反する場合は除く。", "3. 自分を守る。ただし", "第1条や第2条に反しない限り。"]};
+// Stage 1: a quill writes a plain-words version of the robot laws over older, faded writing.
+function quillScene() {
+  const lang = recall("lang"), rtl = lang === "Arabic";
+  const lines = LAWS[lang] || ["0. A robot must not let humanity", "come to harm.", "1. It must never hurt a person, or",
+    "stand by while one gets hurt.", "2. It follows human orders, unless", "that would break law 1.",
+    "3. It looks after itself, unless", "that would break law 1 or 2."];
+  const T = 18, SLOT = 10;
+  const make = (tag, attrs, parent, text) => {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const k in attrs) el.setAttribute(k, attrs[k]);
+    if (text !== undefined) el.textContent = text;
+    parent?.append(el);
+    return el;
+  };
+  const svg = make("svg", {viewBox: "0 0 320 300", class: "scribe", role: "img", "aria-label": lines.join(" ")});
+  const style = make("style", {}, svg);
+  make("rect", {width: 320, height: 300, rx: 16, fill: "#f3e6c8"}, svg);
+  // Palimpsest: scraped-off writing and bits still showing underneath.
+  lines.slice().reverse().forEach((t, i) => make("text", {x: 34, y: 52 + i * 29, class: "ghost", transform: `rotate(-4 160 ${52 + i * 29})`}, svg, t));
+  for (let i = 0; i < 6; i++) make("text", {x: 12, y: 40 + i * 47, class: "ghost bits"}, svg, "0110100 1001011 0010110 1101001 0101");
+  let css = "", path = "";
+  lines.forEach((t, i) => {
+    const y = 50 + i * 30 + Math.floor(i / 2) * 2, indent = /^\d/.test(t) ? 22 : 38, x = rtl ? 320 - indent : indent;
+    const measure = document.createElement("canvas").getContext("2d");
+    if (measure) measure.font = "italic 14px Georgia,serif";
+    const natural = measure ? measure.measureText(t).width : t.length * 7;
+    const width = Math.min(278, natural);
+    const clip = make("clipPath", {id: "ink" + i}, svg);
+    make("rect", {x: rtl ? x - 278 : x - 2, y: y - 16, width: 280, height: 23, class: "reveal r" + i}, clip);
+    const line = make("text", {x, y, class: "ink", "clip-path": `url(#ink${i})`}, svg, t);
+    if (rtl) line.setAttribute("direction", "rtl");
+    if (natural > 278) { line.setAttribute("textLength", 278); line.setAttribute("lengthAdjust", "spacingAndGlyphs"); }
+    css += `.r${i}{animation:w${i} ${T}s linear infinite}@keyframes w${i}{0%,${i * SLOT}%{transform:scaleX(0)}${(i + 1) * SLOT}%,96%{transform:scaleX(${(width + 4) / 280})}100%{transform:scaleX(0)}}`;
+    path += `${i * SLOT + 0.1}%{transform:translate(${x}px,${y}px)}${(i + 1) * SLOT}%{transform:translate(${rtl ? x - width : x + width}px,${y}px)}`;
+  });
+  for (let i = 0; i < 36; i++) {
+    const bit = make("text", {x: 20 + (i * 53) % 285, y: 60 + (i * 37) % 225, class: "vapour"}, svg, i % 3 ? "1" : "0");
+    bit.style.animationDelay = `-${(i * 0.43) % 5}s`;
+  }
+  const quill = make("g", {class: "pen"}, svg);
+  make("path", {d: "M0 0L18 -22C28 -48 52 -66 82 -72C76 -44 56 -24 25 -17Z", fill: "#d9d2c4", stroke: "#6b5a48"}, quill);
+  make("path", {d: "M0 0L70 -63", stroke: "#5a3d24", "stroke-width": 2.5, fill: "none"}, quill);
+  style.textContent = css + `.pen{transform:translate(262px,262px);animation:pen ${T}s linear infinite}@keyframes pen{${path}90%,100%{transform:translate(262px,282px)}}
+.scribe .ink{font:italic 14px Georgia,serif;fill:#2b1d0e}
+.scribe .ghost{font:italic 15px Georgia,serif;fill:#7a5c3a;opacity:.13}
+.scribe .bits{font:11px monospace}
+.scribe .reveal{transform-box:fill-box;transform-origin:${rtl ? "right" : "left"}}
+.scribe .vapour{font:bold 11px monospace;fill:#1787a8;opacity:0;animation:rise 5s ease-out infinite}
+@keyframes rise{15%{opacity:.75}100%{opacity:0;transform:translate(9px,-55px)}}
+@media (prefers-reduced-motion:reduce){.scribe .reveal,.scribe .pen,.scribe .vapour{animation:none}}`;
+  return svg;
+}
+
 // One large animated symbol at the bottom: the one for the current stage.
 (() => {
   const box = document.createElement("div"), door = $("door");
@@ -1638,11 +1692,13 @@ receiveShared().catch(err => say("Could not open the shared item: " + err.messag
   const buttons = document.querySelectorAll("#path button");
   const show = n => {
     // Stage 2 has its own full drawing; the other stages enlarge their animated icon.
-    const icon = n === 2 ? null : buttons[n - 1].querySelector("svg").cloneNode(true);
+    const icon = n === 2 ? null : n === 1 ? quillScene() : buttons[n - 1].querySelector("svg").cloneNode(true);
     door.style.display = n === 2 ? "" : "none";
     box.replaceChildren(door, ...(icon ? [icon] : []));
     box.setAttribute("aria-label", "Current stage " + n);
   };
+  // A new language rewrites the page at once.
+  $("lang").addEventListener("change", () => { if (box.querySelector(".scribe")) show(1); });
   buttons.forEach((b, i) => ["click", "contextmenu"].forEach(e => b.addEventListener(e, () => show(i + 1))));
   show(1);
 })();
